@@ -229,6 +229,7 @@ class TestMaybePersistToolResult:
         )
         assert PERSISTED_OUTPUT_TAG in result
         assert "tc_456.txt" in result
+        assert "Hermes artifact id:" in result
         assert len(result) < len(content)
         env.execute.assert_called_once()
 
@@ -262,6 +263,7 @@ class TestMaybePersistToolResult:
         )
         assert PERSISTED_OUTPUT_TAG not in result
         assert "Truncated" in result
+        assert "Hermes artifact id:" in result
         assert len(result) < len(content)
 
     def test_env_write_failure_falls_back_to_truncation(self):

@@ -93,6 +93,7 @@ def _build_persisted_message(
     has_more: bool,
     original_size: int,
     file_path: str,
+    artifact_id: str | None = None,
 ) -> str:
     """Build the <persisted-output> replacement block."""
     size_kb = original_size / 1024
@@ -104,6 +105,8 @@ def _build_persisted_message(
     msg = f"{PERSISTED_OUTPUT_TAG}\n"
     msg += f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
     msg += f"Full output saved to: {file_path}\n"
+    if artifact_id:
+        msg += f"Hermes artifact id: {artifact_id}\n"
     msg += "Use the read_file tool with offset and limit to access specific sections of this output.\n\n"
     msg += f"Preview (first {len(preview)} chars):\n"
     msg += preview
@@ -149,6 +152,13 @@ def maybe_persist_tool_result(
     storage_dir = _resolve_storage_dir(env)
     remote_path = f"{storage_dir}/{tool_use_id}.txt"
     preview, has_more = generate_preview(content, max_chars=config.preview_size)
+    artifact_id = None
+    try:
+        from tools.context_artifacts import store_tool_artifact
+
+        artifact_id = store_tool_artifact(content, tool_name, tool_use_id).sha256
+    except Exception as exc:
+        logger.debug("Local artifact store write failed for %s: %s", tool_use_id, exc)
 
     if env is not None:
         try:
@@ -157,7 +167,7 @@ def maybe_persist_tool_result(
                     "Persisted large tool result: %s (%s, %d chars -> %s)",
                     tool_name, tool_use_id, len(content), remote_path,
                 )
-                return _build_persisted_message(preview, has_more, len(content), remote_path)
+                return _build_persisted_message(preview, has_more, len(content), remote_path, artifact_id)
         except Exception as exc:
             logger.warning("Sandbox write failed for %s: %s", tool_use_id, exc)
 
@@ -165,11 +175,14 @@ def maybe_persist_tool_result(
         "Inline-truncating large tool result: %s (%d chars, no sandbox write)",
         tool_name, len(content),
     )
-    return (
-        f"{preview}\n\n"
+    suffix = (
         f"[Truncated: tool response was {len(content):,} chars. "
-        f"Full output could not be saved to sandbox.]"
+        f"Full output could not be saved to sandbox."
     )
+    if artifact_id:
+        suffix += f" Hermes artifact id: {artifact_id}."
+    suffix += "]"
+    return f"{preview}\n\n{suffix}"
 
 
 def enforce_turn_budget(
