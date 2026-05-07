@@ -1505,10 +1505,26 @@ class TestAdapterBehavior(unittest.TestCase):
         adapter._dispatch_inbound_event.assert_awaited_once()
         event = adapter._dispatch_inbound_event.await_args.args[0]
         self.assertEqual(event.message_type, MessageType.TEXT)
-        self.assertEqual(event.source.user_id, "ou_user")
+        self.assertEqual(event.source.user_id, "u_user")
         self.assertEqual(event.source.user_name, "张三")
         self.assertEqual(event.source.user_id_alt, "on_union")
         self.assertEqual(event.source.chat_name, "Feishu DM")
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_resolve_sender_profile_falls_back_to_union_id_when_tenant_user_missing(self):
+        from gateway.config import PlatformConfig
+        from gateway.platforms.feishu import FeishuAdapter
+
+        adapter = FeishuAdapter(PlatformConfig())
+        adapter._resolve_sender_name_from_api = AsyncMock(return_value="外部用户")
+        sender_id = SimpleNamespace(open_id="ou_user", user_id=None, union_id="on_union")
+
+        profile = asyncio.run(adapter._resolve_sender_profile(sender_id))
+
+        self.assertEqual(profile["user_id"], "on_union")
+        self.assertEqual(profile["user_id_alt"], "on_union")
+        self.assertEqual(profile["user_name"], "外部用户")
+        adapter._resolve_sender_name_from_api.assert_awaited_once_with("on_union")
 
     @patch.dict(os.environ, {}, clear=True)
     def test_text_batch_merges_rapid_messages_into_single_event(self):
@@ -1822,6 +1838,87 @@ class TestAdapterBehavior(unittest.TestCase):
         self.assertTrue(result.success)
         self.assertEqual(result.message_id, "om_reply")
         self.assertTrue(captured["request"].request_body.reply_in_thread)
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_send_uses_metadata_reply_target_for_threaded_feishu_topic(self):
+        from gateway.config import PlatformConfig
+        from gateway.platforms.feishu import FeishuAdapter
+
+        adapter = FeishuAdapter(PlatformConfig())
+        captured = {}
+
+        class _MessageAPI:
+            def reply(self, request):
+                captured["request"] = request
+                return SimpleNamespace(
+                    success=lambda: True,
+                    data=SimpleNamespace(message_id="om_reply"),
+                )
+
+        adapter._client = SimpleNamespace(
+            im=SimpleNamespace(v1=SimpleNamespace(message=_MessageAPI()))
+        )
+
+        async def _direct(func, *args, **kwargs):
+            return func(*args, **kwargs)
+
+        with patch("gateway.platforms.feishu.asyncio.to_thread", side_effect=_direct):
+            result = asyncio.run(
+                adapter.send(
+                    chat_id="oc_chat",
+                    content="status update",
+                    metadata={
+                        "thread_id": "omt-thread",
+                        "reply_to_message_id": "om_trigger",
+                    },
+                )
+            )
+
+        self.assertTrue(result.success)
+        self.assertEqual(captured["request"].message_id, "om_trigger")
+        self.assertTrue(captured["request"].request_body.reply_in_thread)
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_send_dm_uses_open_id_receive_id_type(self):
+        from gateway.config import PlatformConfig
+        from gateway.platforms.feishu import FeishuAdapter
+
+        adapter = FeishuAdapter(PlatformConfig())
+        captured = {}
+
+        class _MessageAPI:
+            def create(self, request):
+                captured["request"] = request
+                return SimpleNamespace(
+                    success=lambda: True,
+                    data=SimpleNamespace(message_id="om_dm"),
+                )
+
+        adapter._client = SimpleNamespace(
+            im=SimpleNamespace(v1=SimpleNamespace(message=_MessageAPI()))
+        )
+
+        async def _direct(func, *args, **kwargs):
+            return func(*args, **kwargs)
+
+        with patch("gateway.platforms.feishu.asyncio.to_thread", side_effect=_direct):
+            result = asyncio.run(adapter.send(chat_id="ou_user", content="hello dm"))
+
+        self.assertTrue(result.success)
+        self.assertEqual(captured["request"].receive_id_type, "open_id")
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_markdown_table_forces_text_payload(self):
+        from gateway.config import PlatformConfig
+        from gateway.platforms.feishu import FeishuAdapter
+
+        adapter = FeishuAdapter(PlatformConfig())
+        table = "**结果**\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+
+        msg_type, payload = adapter._build_outbound_payload(table)
+
+        self.assertEqual(msg_type, "text")
+        self.assertEqual(json.loads(payload)["text"], table)
 
     @patch.dict(os.environ, {}, clear=True)
     def test_send_retries_transient_failure(self):
@@ -2832,6 +2929,34 @@ class TestDedupTTL(unittest.TestCase):
             adapter._load_seen_message_ids()
         self.assertIn("om_a", adapter._seen_message_ids)
         self.assertIn("om_b", adapter._seen_message_ids)
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_load_tolerates_malformed_timestamp_values(self):
+        """Malformed persisted dedup timestamps must not crash adapter startup."""
+        from gateway.config import PlatformConfig
+        from gateway.platforms.feishu import FeishuAdapter
+
+        adapter = FeishuAdapter(PlatformConfig())
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "dedup.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "message_ids": {
+                            "om_good": time.time(),
+                            "om_bad_str": "not-a-timestamp",
+                            "om_bad_null": None,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            adapter._dedup_state_path = path
+            adapter._load_seen_message_ids()
+
+        self.assertIn("om_good", adapter._seen_message_ids)
+        self.assertNotIn("om_bad_str", adapter._seen_message_ids)
+        self.assertNotIn("om_bad_null", adapter._seen_message_ids)
 
 
 class TestGroupMentionAtAll(unittest.TestCase):
