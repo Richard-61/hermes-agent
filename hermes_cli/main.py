@@ -7310,6 +7310,21 @@ Examples:
         action="store_true",
         help="Emit machine-readable JSON without showing secret values",
     )
+    memory_compact = memory_sub.add_parser(
+        "compact",
+        help="中文优先的 built-in memory 压缩预览；默认只读 dry-run",
+    )
+    memory_compact.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Only preview safe compaction suggestions; never modify memory files",
+    )
+    memory_compact.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON without showing secret values",
+    )
     memory_sub.add_parser("off", help="Disable external provider (built-in only)")
     _reset_parser = memory_sub.add_parser(
         "reset",
@@ -7344,6 +7359,10 @@ Examples:
             from hermes_cli.memory_audit import show_memory_audit
 
             show_memory_audit(json_output=getattr(args, "json", False))
+        elif sub == "compact":
+            from hermes_cli.memory_audit import show_memory_compact_plan
+
+            show_memory_compact_plan(json_output=getattr(args, "json", False))
         elif sub == "reset":
             from hermes_constants import get_hermes_home, display_hermes_home
 
