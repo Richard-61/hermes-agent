@@ -52,6 +52,24 @@ class BackupInventoryReport:
 
 
 @dataclass(frozen=True)
+class OptimizeLedgerEntry:
+    kind: str
+    title: str
+    summary: str
+    detail: dict[str, int | str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OptimizeLedgerReport:
+    entries: list[OptimizeLedgerEntry]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读审计账本 dry-run：汇总本地体检和备份元数据；不会修改文件、不会读取备份正文"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class OptimizeLocalReport:
     items: list[OptimizeLocalItem]
     next_actions: list[str]
@@ -306,6 +324,92 @@ def collect_optimize_local(
     }
     return OptimizeLocalReport(items=items, next_actions=next_actions, summary=summary)
 
+
+def collect_optimize_ledger(
+    local_report: OptimizeLocalReport | None = None,
+    backup_report: BackupInventoryReport | None = None,
+    top_n: int = 12,
+) -> OptimizeLedgerReport:
+    """Build a read-only audit ledger from local optimization and backup metadata."""
+    local_report = local_report or collect_optimize_local()
+    backup_report = backup_report or collect_backup_inventory(top_n=top_n)
+    local_summary = local_report.summary
+    backup_summary = backup_report.summary
+    status = "ERROR" if local_summary.get("errors", 0) else ("WARN" if local_summary.get("warnings", 0) else "OK")
+    entries = [
+        OptimizeLedgerEntry(
+            kind="local",
+            title="本地优化体检",
+            summary=f"status={status}, components={local_summary.get('components', 0)}, warnings={local_summary.get('warnings', 0)}, errors={local_summary.get('errors', 0)}",
+            detail={
+                "components": int(local_summary.get("components", 0)),
+                "warnings": int(local_summary.get("warnings", 0)),
+                "errors": int(local_summary.get("errors", 0)),
+                "files_modified": int(local_summary.get("files_modified", 0)),
+            },
+        ),
+        OptimizeLedgerEntry(
+            kind="backups",
+            title="备份清单",
+            summary=f"backup_sets={backup_summary.get('backup_sets', 0)}, memory_sets={backup_summary.get('memory_sets', 0)}, skill_sets={backup_summary.get('skill_sets', 0)}",
+            detail={
+                "backup_sets": int(backup_summary.get("backup_sets", 0)),
+                "memory_sets": int(backup_summary.get("memory_sets", 0)),
+                "skill_sets": int(backup_summary.get("skill_sets", 0)),
+                "total_files": int(backup_summary.get("total_files", 0)),
+                "total_bytes": int(backup_summary.get("total_bytes", 0)),
+            },
+        ),
+        OptimizeLedgerEntry(
+            kind="safety",
+            title="安全边界",
+            summary="只读审计账本；不读取备份正文；不恢复、不删除、不启动服务",
+            detail={"files_modified": 0, "dry_run": 1},
+        ),
+        OptimizeLedgerEntry(
+            kind="next",
+            title="下一步",
+            summary=_redact(local_report.next_actions[0] if local_report.next_actions else "继续保持 dry-run 优先；真正 apply 前先备份并 diff。"),
+            detail={"next_actions": int(local_summary.get("next_actions", 0))},
+        ),
+    ]
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "components": int(local_summary.get("components", 0)),
+        "warnings": int(local_summary.get("warnings", 0)),
+        "errors": int(local_summary.get("errors", 0)),
+        "backup_sets": int(backup_summary.get("backup_sets", 0)),
+        "memory_sets": int(backup_summary.get("memory_sets", 0)),
+        "skill_sets": int(backup_summary.get("skill_sets", 0)),
+        "ledger_entries": len(entries),
+    }
+    return OptimizeLedgerReport(entries=entries, summary=summary)
+
+
+def show_optimize_ledger(
+    args: Any,
+    console: Console | None = None,
+    report: OptimizeLedgerReport | None = None,
+) -> OptimizeLedgerReport:
+    top_n = int(getattr(args, "top", 12) or 12)
+    report = report or collect_optimize_ledger(top_n=top_n)
+    if getattr(args, "json", False):
+        print(report.to_json())
+        return report
+
+    c = console or Console()
+    title_status = "ERROR" if report.summary["errors"] else ("WARN" if report.summary["warnings"] else "OK")
+    table = Table(title=f"Hermes 优化审计账本: {title_status}（只读 dry-run）")
+    table.add_column("类型", style="bold cyan")
+    table.add_column("标题")
+    table.add_column("摘要")
+    for entry in report.entries:
+        table.add_row(entry.kind, entry.title, entry.summary)
+    c.print(table)
+    c.print(report.safety_note)
+    c.print("不会修改文件；不会读取备份正文；真正恢复/清理前必须单项 diff。")
+    return report
 
 def show_backup_inventory(
     args: Any,

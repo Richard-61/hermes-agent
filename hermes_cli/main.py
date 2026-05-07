@@ -4058,7 +4058,7 @@ def cmd_health(args):
 
 def cmd_optimize(args):
     """Show conservative local Hermes optimization summaries."""
-    from hermes_cli.optimize import show_backup_inventory, show_optimize_local
+    from hermes_cli.optimize import show_backup_inventory, show_optimize_ledger, show_optimize_local
 
     if getattr(args, "optimize_action", None) == "local":
         show_optimize_local(args)
@@ -4066,7 +4066,10 @@ def cmd_optimize(args):
     if getattr(args, "optimize_action", None) == "backups":
         show_backup_inventory(args)
         return
-    raise SystemExit("Usage: hermes optimize local|backups --dry-run [--json]")
+    if getattr(args, "optimize_action", None) == "ledger":
+        show_optimize_ledger(args)
+        return
+    raise SystemExit("Usage: hermes optimize local|backups|ledger --dry-run [--json]")
 
 
 def cmd_cron(args):
@@ -6737,6 +6740,22 @@ For more help on a command:
     optimize_backups.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     optimize_backups.add_argument("--top", type=int, default=12, help="Maximum backup sets to show")
     optimize_backups.set_defaults(func=cmd_optimize)
+
+    optimize_ledger = optimize_subparsers.add_parser(
+        "ledger",
+        help="Show read-only local optimization audit ledger",
+        description="Summarize local optimize status and backup inventory as a read-only audit ledger.",
+    )
+    optimize_ledger.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Required safety mode; no files are modified",
+    )
+    optimize_ledger.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    optimize_ledger.add_argument("--top", type=int, default=12, help="Maximum backup sets included in ledger")
+    optimize_ledger.set_defaults(func=cmd_optimize)
+
     optimize_parser.set_defaults(func=cmd_optimize)
 
     # =========================================================================

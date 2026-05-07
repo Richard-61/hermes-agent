@@ -6,8 +6,10 @@ from rich.console import Console
 
 from hermes_cli.optimize import (
     collect_backup_inventory,
+    collect_optimize_ledger,
     collect_optimize_local,
     show_backup_inventory,
+    show_optimize_ledger,
     show_optimize_local,
 )
 
@@ -166,3 +168,84 @@ def test_cli_optimize_backups_routes_to_backup_inventory(monkeypatch):
     main()
 
     assert captured == {"json": True, "optimize_action": "backups", "dry_run": True, "top": 5}
+
+
+def test_collect_optimize_ledger_combines_local_and_backup_summaries_without_content_leak(tmp_path):
+    backup_root = tmp_path / "backups"
+    memory = backup_root / "memory-profile-compact-20260507-164042"
+    skills = backup_root / "skills-final-polish-20260507-165350"
+    memory.mkdir(parents=True)
+    skills.mkdir(parents=True)
+    (memory / "MEMORY.md.before").write_text("token=sk-sho...ledger", encoding="utf-8")
+    (skills / "SKILL.md.before").write_text("private skill body", encoding="utf-8")
+
+    local_report = collect_optimize_local(
+        health_fn=lambda: SimpleNamespace(overall_status="ok"),
+        memory_audit_fn=lambda: _Report({"warnings": 0, "secret_like_findings": 0}),
+        memory_compact_fn=lambda: _Report({"actions": 0, "estimated_saved_chars": 0, "files_modified": 0}),
+        skills_quality_fn=lambda: _Report({"total": 132, "ok": 132, "needs_work": 0, "broken": 0}),
+        skills_slim_fn=lambda: _Report({"candidates": 0, "files_modified": 0}),
+    )
+    backup_report = collect_backup_inventory(backup_root=backup_root, top_n=12)
+
+    ledger = collect_optimize_ledger(local_report=local_report, backup_report=backup_report)
+
+    assert ledger.summary == {
+        "dry_run": 1,
+        "files_modified": 0,
+        "components": 5,
+        "warnings": 0,
+        "errors": 0,
+        "backup_sets": 2,
+        "memory_sets": 1,
+        "skill_sets": 1,
+        "ledger_entries": 4,
+    }
+    assert [entry.kind for entry in ledger.entries] == ["local", "backups", "safety", "next"]
+    encoded = ledger.to_json()
+    assert "sk-sho...ledger" not in encoded
+    assert "private skill body" not in encoded
+    assert "只读审计账本" in encoded
+
+
+def test_show_optimize_ledger_json_and_table_are_read_only(capsys):
+    local_report = collect_optimize_local(
+        health_fn=lambda: SimpleNamespace(overall_status="ok"),
+        memory_audit_fn=lambda: _Report({"warnings": 0, "secret_like_findings": 0}),
+        memory_compact_fn=lambda: _Report({"actions": 0, "estimated_saved_chars": 0, "files_modified": 0}),
+        skills_quality_fn=lambda: _Report({"total": 132, "ok": 132, "needs_work": 0, "broken": 0}),
+        skills_slim_fn=lambda: _Report({"candidates": 0, "files_modified": 0}),
+    )
+    backup_report = collect_backup_inventory(backup_root=None, top_n=0)
+    ledger = collect_optimize_ledger(local_report=local_report, backup_report=backup_report)
+
+    show_optimize_ledger(SimpleNamespace(json=True), report=ledger)
+    data = json.loads(capsys.readouterr().out)
+    assert data["summary"]["dry_run"] == 1
+    assert data["summary"]["files_modified"] == 0
+
+    console = Console(record=True, width=120, color_system=None)
+    show_optimize_ledger(SimpleNamespace(json=False), console=console, report=ledger)
+    output = console.export_text()
+    assert "Hermes 优化审计账本" in output
+    assert "只读 dry-run" in output
+    assert "不会修改文件" in output
+
+
+def test_cli_optimize_ledger_routes_to_ledger(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_show(args):
+        captured["json"] = args.json
+        captured["optimize_action"] = args.optimize_action
+        captured["dry_run"] = args.dry_run
+        captured["top"] = args.top
+
+    monkeypatch.setattr("hermes_cli.optimize.show_optimize_ledger", fake_show)
+    monkeypatch.setattr(sys, "argv", ["hermes", "optimize", "ledger", "--dry-run", "--json", "--top", "8"])
+
+    main()
+
+    assert captured == {"json": True, "optimize_action": "ledger", "dry_run": True, "top": 8}
