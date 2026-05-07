@@ -7,6 +7,7 @@ values.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -39,6 +40,29 @@ class BackupInventoryItem:
     files: int
     bytes: int
     restore_hint: str
+
+
+@dataclass(frozen=True)
+class RestorePlanItem:
+    source: str
+    target: str
+    status: str
+    backup_bytes: int
+    current_bytes: int
+    added_lines: int
+    removed_lines: int
+    backup_sha256: str
+    current_sha256: str
+
+
+@dataclass(frozen=True)
+class RestorePlanReport:
+    items: list[RestorePlanItem]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读回滚预案 dry-run：只输出 diff/stat 元数据；不会恢复、覆盖或删除任何文件"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
 
 
 @dataclass(frozen=True)
@@ -115,6 +139,52 @@ def _directory_size_and_files(path: Path) -> tuple[int, int]:
         except OSError:
             continue
     return files, size
+
+
+def _is_safe_backup_name(name: str) -> bool:
+    return bool(name) and name == Path(name).name and name not in {".", ".."}
+
+
+def _sha256_prefix(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def _infer_restore_target(source: Path, backup_dir: Path, target_root: Path) -> Path:
+    rel = source.relative_to(backup_dir)
+    parts = list(rel.parts)
+    filename = parts[-1]
+    if filename.endswith(".before"):
+        filename = filename[: -len(".before")]
+    parts[-1] = filename
+    if len(parts) == 1 and filename in {"MEMORY.md", "USER.md"}:
+        return target_root / "memories" / filename
+    return target_root.joinpath(*parts)
+
+
+def _diff_line_stats(backup_text: str, current_text: str) -> tuple[int, int]:
+    backup_lines = backup_text.splitlines()
+    current_lines = current_text.splitlines()
+    added = max(0, len(backup_lines) - len(current_lines))
+    removed = max(0, len(current_lines) - len(backup_lines))
+    overlap = min(len(backup_lines), len(current_lines))
+    replacements = sum(1 for i in range(overlap) if backup_lines[i] != current_lines[i])
+    return added + replacements, removed + replacements
+
+
+def _empty_restore_plan(safety_note: str, errors: int = 0) -> RestorePlanReport:
+    return RestorePlanReport(
+        items=[],
+        summary={
+            "dry_run": 1,
+            "files_modified": 0,
+            "backup_files": 0,
+            "changed_files": 0,
+            "missing_current_files": 0,
+            "unchanged_files": 0,
+            "errors": errors,
+        },
+        safety_note=safety_note,
+    )
 
 
 def _safe_item(name: str, fn: Callable[[], Any], formatter: Callable[[Any], OptimizeLocalItem]) -> OptimizeLocalItem:
@@ -291,6 +361,68 @@ def collect_backup_inventory(
     return BackupInventoryReport(items=items, summary=summary)
 
 
+def collect_restore_plan(
+    backup_name: str,
+    backup_root: Path | None = None,
+    target_root: Path | None = None,
+    max_files: int = 100,
+) -> RestorePlanReport:
+    """Create a read-only, content-redacted restore plan for one backup set."""
+    if not _is_safe_backup_name(backup_name):
+        return _empty_restore_plan("非法备份名：只允许 ~/.hermes-backups 下的单个目录名；不会恢复任何文件", errors=1)
+    root = Path(backup_root).expanduser() if backup_root is not None else Path.home() / ".hermes-backups"
+    backup_dir = root / backup_name
+    if not backup_dir.is_dir():
+        return _empty_restore_plan(f"未找到备份集：{_redact(backup_name)}；不会恢复任何文件", errors=1)
+    target = Path(target_root).expanduser() if target_root is not None else get_hermes_home()
+    sources = [p for p in backup_dir.rglob("*") if p.is_file()]
+    sources.sort(key=lambda p: str(p.relative_to(backup_dir)))
+    items: list[RestorePlanItem] = []
+    for source in sources[:max_files]:
+        restore_target = _infer_restore_target(source, backup_dir, target)
+        try:
+            backup_bytes = source.read_bytes()
+        except OSError:
+            continue
+        current_bytes = b""
+        if restore_target.exists() and restore_target.is_file():
+            try:
+                current_bytes = restore_target.read_bytes()
+            except OSError:
+                current_bytes = b""
+        backup_text = backup_bytes.decode("utf-8", errors="replace")
+        current_text = current_bytes.decode("utf-8", errors="replace") if current_bytes else ""
+        added, removed = _diff_line_stats(backup_text, current_text)
+        if not restore_target.exists():
+            status = "missing_current"
+        elif backup_bytes == current_bytes:
+            status = "unchanged"
+        else:
+            status = "would_change"
+        items.append(RestorePlanItem(
+            source=_redact(str(source.relative_to(backup_dir))),
+            target=_redact(str(restore_target)),
+            status=status,
+            backup_bytes=len(backup_bytes),
+            current_bytes=len(current_bytes),
+            added_lines=added,
+            removed_lines=removed,
+            backup_sha256=_sha256_prefix(backup_bytes),
+            current_sha256=_sha256_prefix(current_bytes) if current_bytes else "",
+        ))
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "backup_files": len(items),
+        "changed_files": sum(1 for item in items if item.status == "would_change"),
+        "missing_current_files": sum(1 for item in items if item.status == "missing_current"),
+        "unchanged_files": sum(1 for item in items if item.status == "unchanged"),
+        "errors": 0,
+    }
+    note = "只读回滚预案 dry-run：读取备份和当前文件仅用于计算 diff/stat；不会恢复、覆盖或删除任何文件；不输出文件正文"
+    return RestorePlanReport(items=items, summary=summary, safety_note=note)
+
+
 def collect_optimize_local(
     health_fn: Callable[[], Any] | None = None,
     memory_audit_fn: Callable[[], Any] | None = None,
@@ -386,6 +518,40 @@ def collect_optimize_ledger(
     }
     return OptimizeLedgerReport(entries=entries, summary=summary)
 
+
+def show_restore_plan(
+    args: Any,
+    console: Console | None = None,
+    report: RestorePlanReport | None = None,
+) -> RestorePlanReport:
+    backup_name = str(getattr(args, "backup", "") or "")
+    report = report or collect_restore_plan(backup_name=backup_name)
+    if getattr(args, "json", False):
+        print(report.to_json())
+        return report
+
+    c = console or Console()
+    title_status = "ERROR" if report.summary.get("errors", 0) else "OK"
+    table = Table(title=f"Hermes 回滚预案: {title_status}（只读 dry-run）")
+    table.add_column("备份文件", style="bold cyan")
+    table.add_column("目标文件")
+    table.add_column("状态")
+    table.add_column("backup/current bytes")
+    table.add_column("diff 行数")
+    for item in report.items:
+        table.add_row(
+            item.source,
+            item.target,
+            item.status,
+            f"{item.backup_bytes}/{item.current_bytes}",
+            f"+{item.added_lines}/-{item.removed_lines}",
+        )
+    if not report.items:
+        table.add_row("无", "-", "-", "0/0", "+0/-0")
+    c.print(table)
+    c.print(report.safety_note)
+    c.print("不会恢复、覆盖或删除任何文件；输出仅包含路径、大小、hash 前缀和 diff/stat。")
+    return report
 
 def show_optimize_ledger(
     args: Any,

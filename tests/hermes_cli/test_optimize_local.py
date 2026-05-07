@@ -8,9 +8,11 @@ from hermes_cli.optimize import (
     collect_backup_inventory,
     collect_optimize_ledger,
     collect_optimize_local,
+    collect_restore_plan,
     show_backup_inventory,
     show_optimize_ledger,
     show_optimize_local,
+    show_restore_plan,
 )
 
 
@@ -249,3 +251,93 @@ def test_cli_optimize_ledger_routes_to_ledger(monkeypatch):
     main()
 
     assert captured == {"json": True, "optimize_action": "ledger", "dry_run": True, "top": 8}
+
+
+def test_collect_restore_plan_is_diff_stat_only_and_does_not_restore_or_leak_contents(tmp_path):
+    backup_root = tmp_path / "backups"
+    backup = backup_root / "memory-profile-compact-20260507-164042"
+    backup.mkdir(parents=True)
+    (backup / "MEMORY.md.before").write_text("old secret token=sk-sho...restore\nkeep\n", encoding="utf-8")
+    target_root = tmp_path / "current"
+    (target_root / "memories").mkdir(parents=True)
+    (target_root / "memories" / "MEMORY.md").write_text("new public\nkeep\nextra\n", encoding="utf-8")
+
+    plan = collect_restore_plan(
+        backup_name="memory-profile-compact-20260507-164042",
+        backup_root=backup_root,
+        target_root=target_root,
+    )
+
+    assert plan.summary["dry_run"] == 1
+    assert plan.summary["files_modified"] == 0
+    assert plan.summary["backup_files"] == 1
+    assert plan.summary["changed_files"] == 1
+    assert plan.items[0].status == "would_change"
+    assert plan.items[0].target.endswith("MEMORY.md")
+    encoded = plan.to_json()
+    assert "sk-sho...restore" not in encoded
+    assert "new public" not in encoded
+    assert "old secret" not in encoded
+    assert "不会恢复" in encoded
+
+
+def test_collect_restore_plan_rejects_path_traversal_backup_name(tmp_path):
+    backup_root = tmp_path / "backups"
+    backup_root.mkdir()
+
+    plan = collect_restore_plan(backup_name="../MEMORY.md", backup_root=backup_root, target_root=tmp_path)
+
+    assert plan.summary["errors"] == 1
+    assert plan.summary["files_modified"] == 0
+    assert plan.items == []
+    assert "非法备份名" in plan.safety_note
+
+
+def test_show_restore_plan_json_and_table_are_read_only(tmp_path, capsys):
+    backup_root = tmp_path / "backups"
+    backup = backup_root / "skills-final-polish-20260507-165350"
+    backup.mkdir(parents=True)
+    (backup / "SKILL.md.before").write_text("old skill", encoding="utf-8")
+    target_root = tmp_path / "current"
+    target_root.mkdir()
+
+    plan = collect_restore_plan(
+        backup_name="skills-final-polish-20260507-165350",
+        backup_root=backup_root,
+        target_root=target_root,
+    )
+    show_restore_plan(SimpleNamespace(json=True, backup="skills-final-polish-20260507-165350"), report=plan)
+    data = json.loads(capsys.readouterr().out)
+    assert data["summary"]["dry_run"] == 1
+    assert data["summary"]["files_modified"] == 0
+
+    console = Console(record=True, width=120, color_system=None)
+    show_restore_plan(SimpleNamespace(json=False, backup="skills-final-polish-20260507-165350"), console=console, report=plan)
+    output = console.export_text()
+    assert "Hermes 回滚预案" in output
+    assert "只读 dry-run" in output
+    assert "不会恢复" in output
+
+
+def test_cli_optimize_restore_plan_routes_to_restore_plan(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_show(args):
+        captured["json"] = args.json
+        captured["optimize_action"] = args.optimize_action
+        captured["dry_run"] = args.dry_run
+        captured["backup"] = args.backup
+
+    monkeypatch.setattr("hermes_cli.optimize.show_restore_plan", fake_show)
+    monkeypatch.setattr(sys, "argv", ["hermes", "optimize", "restore-plan", "--backup", "memory-profile-compact-20260507-164042", "--dry-run", "--json"])
+
+    main()
+
+    assert captured == {
+        "json": True,
+        "optimize_action": "restore-plan",
+        "dry_run": True,
+        "backup": "memory-profile-compact-20260507-164042",
+    }

@@ -4058,7 +4058,7 @@ def cmd_health(args):
 
 def cmd_optimize(args):
     """Show conservative local Hermes optimization summaries."""
-    from hermes_cli.optimize import show_backup_inventory, show_optimize_ledger, show_optimize_local
+    from hermes_cli.optimize import show_backup_inventory, show_optimize_ledger, show_optimize_local, show_restore_plan
 
     if getattr(args, "optimize_action", None) == "local":
         show_optimize_local(args)
@@ -4069,7 +4069,10 @@ def cmd_optimize(args):
     if getattr(args, "optimize_action", None) == "ledger":
         show_optimize_ledger(args)
         return
-    raise SystemExit("Usage: hermes optimize local|backups|ledger --dry-run [--json]")
+    if getattr(args, "optimize_action", None) == "restore-plan":
+        show_restore_plan(args)
+        return
+    raise SystemExit("Usage: hermes optimize local|backups|ledger|restore-plan --dry-run [--json]")
 
 
 def cmd_cron(args):
@@ -6755,6 +6758,21 @@ For more help on a command:
     optimize_ledger.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     optimize_ledger.add_argument("--top", type=int, default=12, help="Maximum backup sets included in ledger")
     optimize_ledger.set_defaults(func=cmd_optimize)
+
+    optimize_restore_plan = optimize_subparsers.add_parser(
+        "restore-plan",
+        help="Show read-only restore plan for one local backup set",
+        description="Compare one ~/.hermes-backups set with current files and print redacted diff/stat metadata only.",
+    )
+    optimize_restore_plan.add_argument("--backup", required=True, help="Backup set directory name under ~/.hermes-backups")
+    optimize_restore_plan.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Required safety mode; no files are restored or modified",
+    )
+    optimize_restore_plan.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    optimize_restore_plan.set_defaults(func=cmd_optimize)
 
     optimize_parser.set_defaults(func=cmd_optimize)
 
