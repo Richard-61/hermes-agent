@@ -4049,6 +4049,13 @@ def cmd_status(args):
     show_status(args)
 
 
+def cmd_health(args):
+    """Show a concise Hermes health summary."""
+    from hermes_cli.health import show_health
+
+    show_health(args)
+
+
 def cmd_cron(args):
     """Cron job management."""
     from hermes_cli.cron import cron_command
@@ -6664,6 +6671,19 @@ For more help on a command:
         "--deep", action="store_true", help="Run deep checks (may take longer)"
     )
     status_parser.set_defaults(func=cmd_status)
+
+    # =========================================================================
+    # health command
+    # =========================================================================
+    health_parser = subparsers.add_parser(
+        "health",
+        help="Show concise local Hermes health summary",
+        description="Display a compact no-secret health snapshot for local Hermes operations",
+    )
+    health_parser.add_argument(
+        "--json", action="store_true", help="Print machine-readable JSON"
+    )
+    health_parser.set_defaults(func=cmd_health)
 
     # =========================================================================
     # cron command
