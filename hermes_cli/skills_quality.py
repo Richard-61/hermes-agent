@@ -124,6 +124,21 @@ class SkillNextPlan:
 
 
 @dataclass(frozen=True)
+class SkillRepairOnePlan:
+    skill: str
+    path: str
+    action: str
+    reason: str
+    suggested_sections: list[str] = field(default_factory=list)
+    patch_preview: str = ""
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读 dry-run：不会修改任何 skill 文件；真正 apply 前必须备份、看 diff 并确认"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class SkillQualityReport:
     skills: list[SkillQualityItem]
 
@@ -378,3 +393,91 @@ def build_skill_next_plan(report: SkillQualityReport) -> SkillNextPlan:
         "deprioritized": focus.summary.get("deprioritized", 0),
     }
     return SkillNextPlan(next=action, summary=summary)
+
+
+def _section_template(section: str, skill_name: str) -> str:
+    if section == "trigger":
+        return (
+            "## 触发条件\n"
+            f"当任务明确涉及 `{skill_name}` 对应工作流，且需要可重复执行、可验证结果时加载本 skill。\n"
+        )
+    if section == "steps":
+        return (
+            "## 执行步骤\n"
+            "1. 先确认输入、权限、目标路径和副作用范围。\n"
+            "2. 优先使用已有工具读取事实，不凭记忆猜测。\n"
+            "3. 小步执行，每步保留可审计证据。\n"
+        )
+    if section == "verification":
+        return (
+            "## 验证方式\n"
+            "- 运行与本 skill 相关的最小验证命令。\n"
+            "- 检查输出、文件 diff、日志或状态是否与预期一致。\n"
+            "- 最终汇报验证范围，不夸大全仓通过。\n"
+        )
+    if section == "pitfalls":
+        return (
+            "## 避坑提醒\n"
+            "- 不输出 token、cookie、API key 或可复用凭据。\n"
+            "- 不批量修改无关文件；需要 apply 前先备份并展示 diff。\n"
+            "- 如果命令失败，先定位根因再重试，避免重复破坏性操作。\n"
+        )
+    return f"## {_SECTION_CN.get(section, section)}\n- 待补齐。\n"
+
+
+def _build_patch_preview(item: SkillQualityItem, sections: list[str]) -> str:
+    additions = "\n".join(_section_template(section, item.name).rstrip() for section in sections)
+    if not additions:
+        additions = "## 人工复核\n- 当前结构基本完整，建议人工补充更贴近用户工作流的中文示例。"
+    return (
+        f"--- current/{item.name}/SKILL.md\n"
+        f"+++ proposed/{item.name}/SKILL.md\n"
+        "@@ append Chinese execution contract @@\n"
+        f"+\n{''.join('+' + line + chr(10) for line in additions.splitlines()).rstrip()}"
+    )
+
+
+def build_skill_repair_one_plan(report: SkillQualityReport, skill_name: str | None = None) -> SkillRepairOnePlan:
+    """Create a read-only Chinese patch preview for exactly one skill."""
+    by_name = {item.name: item for item in report.skills}
+    if skill_name:
+        item = by_name.get(skill_name)
+        if item is None:
+            return SkillRepairOnePlan(
+                skill=skill_name,
+                path="",
+                action="未找到",
+                reason="没有在已扫描的本地 skills 中找到该名称；不会修改任何文件。",
+                suggested_sections=[],
+                patch_preview="",
+                summary={"dry_run": 1, "files_modified": 0, "found": 0, "shown": 0},
+            )
+    else:
+        next_plan = build_skill_next_plan(report)
+        if next_plan.next is None:
+            return SkillRepairOnePlan(
+                skill="",
+                path="",
+                action="无需处理",
+                reason="当前没有需要立即修复的 skill。",
+                suggested_sections=[],
+                patch_preview="",
+                summary={"dry_run": 1, "files_modified": 0, "found": 0, "shown": 0},
+            )
+        item = by_name[next_plan.next.skill]
+
+    missing = list(item.missing_sections)
+    if not missing:
+        missing = ["trigger", "verification", "pitfalls"]
+    suggested = [_SECTION_CN.get(section, section) for section in missing]
+    patch_preview = _build_patch_preview(item, missing)
+    reason = "仅生成单个 skill 的中文补丁预览，便于人工审阅；不直接写入文件。"
+    return SkillRepairOnePlan(
+        skill=item.name,
+        path=item.path,
+        action="补丁预览",
+        reason=reason,
+        suggested_sections=suggested,
+        patch_preview=patch_preview,
+        summary={"dry_run": 1, "files_modified": 0, "found": 1, "shown": 1},
+    )

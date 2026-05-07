@@ -809,6 +809,48 @@ def do_next(
     c.print("[dim]只读 dry-run：真正 apply 前必须备份并确认。No files were modified.[/]\n")
 
 
+def do_repair_one(
+    skill: Optional[str] = None,
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    json_output: bool = False,
+) -> None:
+    """Show a read-only Chinese patch preview for exactly one skill."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_repair_one_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_repair_one_plan(report, skill_name=skill)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]单个 Skill 补丁预览[/]")
+    c.print(
+        f"[dim]只读 dry-run：skill={plan.skill or '-'}，"
+        f"files_modified={plan.summary.get('files_modified', 0)}；不会修改任何 skill 文件。[/]"
+    )
+    if plan.summary.get("found", 0) == 0:
+        c.print(f"[yellow]{plan.reason}[/]")
+    else:
+        table = Table(title="建议补丁")
+        table.add_column("Skill", style="bold cyan")
+        table.add_column("动作", style="yellow")
+        table.add_column("建议补齐", max_width=50)
+        table.add_row(plan.skill, plan.action, ", ".join(plan.suggested_sections))
+        c.print(table)
+        c.print(f"[dim]{plan.reason}[/]")
+        c.print("[bold]Patch preview[/]")
+        c.print(plan.patch_preview)
+    c.print("[dim]只读 dry-run：真正 apply 前必须备份、看 diff 并确认。No files were modified.[/]\n")
+
+
+
 
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
     """Check hub-installed skills for upstream updates."""
@@ -1293,6 +1335,8 @@ def skills_command(args) -> None:
         do_focus(top=getattr(args, "top", 20), json_output=getattr(args, "json", False))
     elif action == "next":
         do_next(json_output=getattr(args, "json", False))
+    elif action == "repair-one":
+        do_repair_one(skill=getattr(args, "skill", None), json_output=getattr(args, "json", False))
     elif action == "uninstall":
         do_uninstall(args.name)
     elif action == "reset":

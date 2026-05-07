@@ -7144,6 +7144,14 @@ Examples:
     skills_next.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
     skills_next.add_argument("--json", action="store_true", help="Output machine-readable JSON")
 
+    skills_repair_one = skills_subparsers.add_parser(
+        "repair-one",
+        help="Show a Chinese patch preview for exactly one skill without modifying files",
+    )
+    skills_repair_one.add_argument("skill", nargs="?", help="Skill name to preview (default: skills next pick)")
+    skills_repair_one.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
+    skills_repair_one.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
     skills_uninstall = skills_subparsers.add_parser(
         "uninstall", help="Remove a hub-installed skill"
     )
