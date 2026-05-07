@@ -116,6 +116,25 @@ class OptimizeLedgerReport:
 
 
 @dataclass(frozen=True)
+class OptimizeDoctorItem:
+    kind: str
+    status: str
+    summary: str
+    action: str
+    detail: dict[str, int | str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class OptimizeDoctorReport:
+    items: list[OptimizeDoctorItem]
+    summary: dict[str, int | str] = field(default_factory=dict)
+    safety_note: str = "只读每日总览 dry-run：汇总本地体检、备份账本和清理建议；不会修改文件、不会读取备份正文、不会启动服务"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class OptimizeLocalReport:
     items: list[OptimizeLocalItem]
     next_actions: list[str]
@@ -588,6 +607,114 @@ def collect_optimize_ledger(
         "ledger_entries": len(entries),
     }
     return OptimizeLedgerReport(entries=entries, summary=summary)
+
+
+def collect_optimize_doctor(
+    local_report: OptimizeLocalReport | None = None,
+    ledger_report: OptimizeLedgerReport | None = None,
+    prune_report: PrunePlanReport | None = None,
+    top_n: int = 12,
+    keep_recent: int = 8,
+    min_age_days: int = 14,
+) -> OptimizeDoctorReport:
+    """Build a one-screen read-only daily optimization doctor summary."""
+    local_report = local_report or collect_optimize_local()
+    ledger_report = ledger_report or collect_optimize_ledger(local_report=local_report, top_n=top_n)
+    prune_report = prune_report or collect_prune_plan(keep_recent=keep_recent, min_age_days=min_age_days)
+    local_summary = local_report.summary
+    ledger_summary = ledger_report.summary
+    prune_summary = prune_report.summary
+    errors = int(local_summary.get("errors", 0))
+    warnings = int(local_summary.get("warnings", 0))
+    status = "error" if errors else ("warn" if warnings else "ok")
+    backup_sets = int(ledger_summary.get("backup_sets", 0))
+    prune_candidates = int(prune_summary.get("candidate_sets", 0))
+    first_prune_candidate = next((item.name for item in prune_report.items if item.action == "prune_candidate"), "")
+    first_action = _redact(local_report.next_actions[0] if local_report.next_actions else "保持 dry-run 优先；真正 apply 前先备份并 diff。")
+    items = [
+        OptimizeDoctorItem(
+            kind="local",
+            status=status,
+            summary=f"components={local_summary.get('components', 0)}, warnings={warnings}, errors={errors}",
+            action=first_action,
+            detail={
+                "components": int(local_summary.get("components", 0)),
+                "warnings": warnings,
+                "errors": errors,
+                "files_modified": int(local_summary.get("files_modified", 0)),
+            },
+        ),
+        OptimizeDoctorItem(
+            kind="backups",
+            status="ok" if backup_sets else "warn",
+            summary=f"backup_sets={backup_sets}, memory_sets={ledger_summary.get('memory_sets', 0)}, skill_sets={ledger_summary.get('skill_sets', 0)}",
+            action="回滚前先运行 restore-plan；不要直接覆盖本地 memory/skills。",
+            detail={
+                "backup_sets": backup_sets,
+                "memory_sets": int(ledger_summary.get("memory_sets", 0)),
+                "skill_sets": int(ledger_summary.get("skill_sets", 0)),
+            },
+        ),
+        OptimizeDoctorItem(
+            kind="prune",
+            status="warn" if prune_candidates else "ok",
+            summary=f"prune_candidates={prune_candidates}, candidate_bytes={prune_summary.get('candidate_bytes', 0)}",
+            action="仅作清理建议；真正删除前先看 ledger/restore-plan 并显式确认。",
+            detail={
+                "backup_sets": int(prune_summary.get("backup_sets", 0)),
+                "prune_candidates": prune_candidates,
+                "candidate_bytes": int(prune_summary.get("candidate_bytes", 0)),
+                "first_candidate": first_prune_candidate,
+            },
+        ),
+        OptimizeDoctorItem(
+            kind="next",
+            status="ok" if not errors else "warn",
+            summary="每日一眼：先处理 error/warn；无异常则保持现有保守优化节奏。",
+            action=first_action,
+            detail={"dry_run": 1, "files_modified": 0},
+        ),
+    ]
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "status": status,
+        "components": int(local_summary.get("components", 0)),
+        "warnings": warnings,
+        "errors": errors,
+        "backup_sets": backup_sets,
+        "prune_candidates": prune_candidates,
+        "sections": len(items),
+    }
+    return OptimizeDoctorReport(items=items, summary=summary)
+
+
+def show_optimize_doctor(
+    args: Any,
+    console: Console | None = None,
+    report: OptimizeDoctorReport | None = None,
+) -> OptimizeDoctorReport:
+    top_n = int(getattr(args, "top", 12) or 12)
+    keep_recent = int(getattr(args, "keep_recent", 8) or 8)
+    min_age_days = int(getattr(args, "min_age_days", 14) or 14)
+    report = report or collect_optimize_doctor(top_n=top_n, keep_recent=keep_recent, min_age_days=min_age_days)
+    if getattr(args, "json", False):
+        print(report.to_json())
+        return report
+
+    c = console or Console()
+    status = str(report.summary.get("status", "warn")).upper()
+    table = Table(title=f"Hermes 优化 Doctor: {status}（只读 dry-run）")
+    table.add_column("模块", style="bold cyan")
+    table.add_column("状态")
+    table.add_column("摘要")
+    table.add_column("下一步")
+    for item in report.items:
+        table.add_row(item.kind, item.status, item.summary, item.action)
+    c.print(table)
+    c.print(report.safety_note)
+    c.print("不会修改文件；不会读取备份正文；不会删除/恢复/压缩备份；不会启动服务。")
+    return report
 
 
 def show_prune_plan(

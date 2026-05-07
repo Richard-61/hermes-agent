@@ -7,11 +7,13 @@ from rich.console import Console
 
 from hermes_cli.optimize import (
     collect_backup_inventory,
+    collect_optimize_doctor,
     collect_optimize_ledger,
     collect_optimize_local,
     collect_prune_plan,
     collect_restore_plan,
     show_backup_inventory,
+    show_optimize_doctor,
     show_optimize_ledger,
     show_optimize_local,
     show_prune_plan,
@@ -422,4 +424,107 @@ def test_cli_optimize_prune_plan_routes_to_prune_plan(monkeypatch):
         "dry_run": True,
         "keep_recent": 3,
         "min_age_days": 7,
+    }
+
+
+def test_collect_optimize_doctor_combines_daily_signals_without_reading_backup_bodies(tmp_path):
+    backup_root = tmp_path / "backups"
+    fresh = backup_root / "memory-profile-compact-20260507-164042"
+    old = backup_root / "old-other-token=sk-sho...doctor"
+    fresh.mkdir(parents=True)
+    old.mkdir(parents=True)
+    (fresh / "MEMORY.md.before").write_text("token=sk-sho...doctor", encoding="utf-8")
+    (old / "payload.txt").write_text("private backup body", encoding="utf-8")
+    now = time.time()
+    import os
+    os.utime(fresh, (now, now))
+    os.utime(old, (now - 30 * 86400, now - 30 * 86400))
+
+    local_report = collect_optimize_local(
+        health_fn=lambda: SimpleNamespace(overall_status="warn"),
+        memory_audit_fn=lambda: _Report({"warnings": 0, "secret_like_findings": 0}),
+        memory_compact_fn=lambda: _Report({"actions": 0, "estimated_saved_chars": 0, "files_modified": 0}),
+        skills_quality_fn=lambda: _Report({"total": 132, "ok": 132, "needs_work": 0, "broken": 0}),
+        skills_slim_fn=lambda: _Report({"candidates": 0, "files_modified": 0}),
+    )
+    ledger = collect_optimize_ledger(
+        local_report=local_report,
+        backup_report=collect_backup_inventory(backup_root=backup_root, top_n=10),
+    )
+    prune = collect_prune_plan(backup_root=backup_root, keep_recent=1, min_age_days=14)
+
+    doctor = collect_optimize_doctor(local_report=local_report, ledger_report=ledger, prune_report=prune)
+
+    assert doctor.summary == {
+        "dry_run": 1,
+        "files_modified": 0,
+        "status": "warn",
+        "components": 5,
+        "warnings": 1,
+        "errors": 0,
+        "backup_sets": 2,
+        "prune_candidates": 1,
+        "sections": 4,
+    }
+    assert [item.kind for item in doctor.items] == ["local", "backups", "prune", "next"]
+    encoded = doctor.to_json()
+    assert "private backup body" not in encoded
+    assert "sk-sho...doctor" not in encoded
+    assert "[redacted]" in encoded
+    assert "只读每日总览" in encoded
+
+
+def test_show_optimize_doctor_json_and_table_are_read_only(capsys):
+    local_report = collect_optimize_local(
+        health_fn=lambda: SimpleNamespace(overall_status="ok"),
+        memory_audit_fn=lambda: _Report({"warnings": 0, "secret_like_findings": 0}),
+        memory_compact_fn=lambda: _Report({"actions": 0, "estimated_saved_chars": 0, "files_modified": 0}),
+        skills_quality_fn=lambda: _Report({"total": 132, "ok": 132, "needs_work": 0, "broken": 0}),
+        skills_slim_fn=lambda: _Report({"candidates": 0, "files_modified": 0}),
+    )
+    ledger = collect_optimize_ledger(
+        local_report=local_report,
+        backup_report=collect_backup_inventory(backup_root=None, top_n=0),
+    )
+    prune = collect_prune_plan(backup_root=None, keep_recent=8, min_age_days=14)
+    doctor = collect_optimize_doctor(local_report=local_report, ledger_report=ledger, prune_report=prune)
+
+    show_optimize_doctor(SimpleNamespace(json=True, top=8, keep_recent=8, min_age_days=14), report=doctor)
+    data = json.loads(capsys.readouterr().out)
+    assert data["summary"]["dry_run"] == 1
+    assert data["summary"]["files_modified"] == 0
+
+    console = Console(record=True, width=120, color_system=None)
+    show_optimize_doctor(SimpleNamespace(json=False, top=8, keep_recent=8, min_age_days=14), console=console, report=doctor)
+    output = console.export_text()
+    assert "Hermes 优化 Doctor" in output
+    assert "只读 dry-run" in output
+    assert "不会修改文件" in output
+
+
+def test_cli_optimize_doctor_routes_to_doctor(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_show(args):
+        captured["json"] = args.json
+        captured["optimize_action"] = args.optimize_action
+        captured["dry_run"] = args.dry_run
+        captured["top"] = args.top
+        captured["keep_recent"] = args.keep_recent
+        captured["min_age_days"] = args.min_age_days
+
+    monkeypatch.setattr("hermes_cli.optimize.show_optimize_doctor", fake_show)
+    monkeypatch.setattr(sys, "argv", ["hermes", "optimize", "doctor", "--dry-run", "--json", "--top", "6", "--keep-recent", "4", "--min-age-days", "21"])
+
+    main()
+
+    assert captured == {
+        "json": True,
+        "optimize_action": "doctor",
+        "dry_run": True,
+        "top": 6,
+        "keep_recent": 4,
+        "min_age_days": 21,
     }
