@@ -40,6 +40,22 @@ A股策略 SOP：先下载数据，再回测，再验证。
     assert "sk-should-not-be-printed" not in report.to_json()
 
 
+def test_memory_entry_delimiter_is_not_reported_as_duplicate_line(tmp_path):
+    mem_dir = tmp_path / "memories"
+    mem_dir.mkdir()
+    (mem_dir / "MEMORY.md").write_text(
+        "第一条稳定记忆\n§\n第二条稳定记忆\n§\n第三条稳定记忆\n",
+        encoding="utf-8",
+    )
+    (mem_dir / "USER.md").write_text("用户中文优先。\n§\n用户偏好直接推进。\n", encoding="utf-8")
+
+    report = collect_memory_audit(mem_dir=mem_dir, memory_budget=1000, user_budget=1000)
+
+    assert report.summary["duplicate_lines"] == 0
+    assert not any(s.kind == "dedupe_duplicate_lines" for s in report.suggestions)
+    assert all(item.status == "ok" for item in report.items)
+
+
 def test_show_memory_audit_is_read_only_and_redacts_secret_values(tmp_path):
     mem_dir = tmp_path / "memories"
     mem_dir.mkdir()

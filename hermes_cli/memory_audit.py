@@ -94,7 +94,9 @@ def _read_text(path: Path) -> str:
 
 
 def _normalized_nonempty_lines(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    # Ignore the built-in memory entry delimiter. It appears once between every
+    # entry by design and should not be treated as duplicate user content.
+    return [line.strip() for line in text.splitlines() if line.strip() and line.strip() != "§"]
 
 
 def _duplicate_count(lines: Iterable[str]) -> int:
