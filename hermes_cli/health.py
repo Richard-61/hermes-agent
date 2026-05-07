@@ -134,14 +134,40 @@ def _cron_item(hermes_home: Path) -> HealthItem:
         return HealthItem("cron", "warn", "jobs file unreadable", {"error": type(exc).__name__})
 
 
+def _fallback_skill_summary(dirs: Iterable[Path]) -> dict[str, int]:
+    """Small built-in skill scan used when the richer quality checker is absent."""
+    total = ok = needs_work = broken = 0
+    required_patterns = ("use this", "## when", "## workflow", "## steps", "verify", "## verification", "do not", "avoid")
+    for root in dirs:
+        root = Path(root).expanduser()
+        if not root.exists():
+            continue
+        for skill_md in sorted(root.rglob("SKILL.md")):
+            if any(part in {".git", ".github", ".hub"} for part in skill_md.parts):
+                continue
+            total += 1
+            try:
+                text = skill_md.read_text(encoding="utf-8").lower()
+            except UnicodeDecodeError:
+                broken += 1
+                continue
+            if all(pattern in text for pattern in ("name:", "description:")) and any(pattern in text for pattern in required_patterns):
+                ok += 1
+            else:
+                needs_work += 1
+    return {"total": total, "ok": ok, "needs_work": needs_work, "broken": broken}
+
+
 def _skills_item(skill_dirs: Optional[Iterable[Path]]) -> HealthItem:
     try:
         from agent.skill_utils import get_external_skills_dirs
-        from hermes_cli.skills_quality import scan_skill_quality, summarize_quality
-
         dirs = list(skill_dirs) if skill_dirs is not None else [get_hermes_home() / "skills", *get_external_skills_dirs()]
-        report = scan_skill_quality(dirs)
-        summary = summarize_quality(report)
+        try:
+            from hermes_cli.skills_quality import scan_skill_quality, summarize_quality
+            report = scan_skill_quality(dirs)
+            summary = summarize_quality(report)
+        except ModuleNotFoundError:
+            summary = _fallback_skill_summary(dirs)
         status = "ok" if summary.get("needs_work", 0) == 0 and summary.get("broken", 0) == 0 else "warn"
         if summary.get("broken", 0):
             status = "error"
@@ -151,8 +177,6 @@ def _skills_item(skill_dirs: Optional[Iterable[Path]]) -> HealthItem:
             f"{summary['ok']} ok / {summary['total']} total, {summary['needs_work']} need work, {summary['broken']} broken",
             summary,
         )
-    except ModuleNotFoundError:
-        return HealthItem("skills", "warn", "quality checker unavailable")
     except Exception as exc:
         return HealthItem("skills", "warn", "quality scan unavailable", {"error": type(exc).__name__})
 
