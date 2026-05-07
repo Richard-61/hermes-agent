@@ -1,0 +1,142 @@
+import sys
+from pathlib import Path
+
+from rich.console import Console
+
+from hermes_cli.skills_hub import do_quality
+from hermes_cli.skills_quality import scan_skill_quality, summarize_quality
+
+
+def _write_skill(root: Path, rel: str, content: str) -> None:
+    path = root / rel / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def test_scan_skill_quality_marks_missing_execution_contract_sections(tmp_path):
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "good-skill",
+        """---
+name: good-skill
+description: Good skill
+---
+# Good Skill
+
+## When to Use
+Use this for repeatable work.
+
+## Workflow
+1. Inspect context.
+2. Execute the task.
+
+## Verification
+Run the focused tests and inspect output.
+
+## Pitfalls
+- Do not leak secrets.
+""",
+    )
+    _write_skill(
+        skills_dir,
+        "weak-skill",
+        """---
+name: weak-skill
+description: Weak skill
+---
+# Weak Skill
+
+Some notes only.
+""",
+    )
+
+    report = scan_skill_quality([skills_dir])
+
+    by_name = {item.name: item for item in report.skills}
+    assert by_name["good-skill"].status == "ok"
+    assert by_name["good-skill"].missing_sections == []
+    assert by_name["weak-skill"].status == "needs_work"
+    assert by_name["weak-skill"].missing_sections == [
+        "trigger",
+        "steps",
+        "verification",
+        "pitfalls",
+    ]
+
+
+def test_scan_skill_quality_reports_metadata_and_linked_file_hygiene(tmp_path):
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "bad-meta",
+        """---
+name: bad-meta
+---
+# Bad Meta
+
+## When to Use
+Use this.
+## Steps
+Do it.
+## Verification
+Check it.
+## Pitfalls
+Avoid bad output.
+""",
+    )
+    (skills_dir / "bad-meta" / "notes.md").write_text("stray", encoding="utf-8")
+    (skills_dir / "bad-meta" / "references").mkdir()
+    (skills_dir / "bad-meta" / "references" / "ref.md").write_text("ok", encoding="utf-8")
+
+    report = scan_skill_quality([skills_dir])
+
+    item = report.skills[0]
+    assert item.name == "bad-meta"
+    assert "description" in item.missing_metadata
+    assert "notes.md" in item.warnings
+    assert summarize_quality(report) == {
+        "total": 1,
+        "ok": 0,
+        "needs_work": 1,
+        "broken": 0,
+    }
+
+
+def test_do_quality_prints_actionable_summary_without_mutating_skills(tmp_path):
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "weak-skill",
+        """---
+name: weak-skill
+description: Weak skill
+---
+# Weak Skill
+""",
+    )
+    console = Console(record=True, width=120, color_system=None)
+
+    do_quality(skill_dirs=[skills_dir], console=console)
+
+    output = console.export_text()
+    assert "Skill Quality" in output
+    assert "weak-skill" in output
+    assert "trigger, steps, verification, pitfalls" in output
+    assert "No files were modified" in output
+
+
+def test_cli_skills_quality_routes_to_skills_command(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_skills_command(args):
+        captured["action"] = args.skills_action
+
+    monkeypatch.setattr("hermes_cli.skills_hub.skills_command", fake_skills_command)
+    monkeypatch.setattr(sys, "argv", ["hermes", "skills", "quality"])
+
+    main()
+
+    assert captured == {"action": "quality"}
