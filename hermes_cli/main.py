@@ -7301,6 +7301,15 @@ Examples:
         "setup", help="Interactive provider selection and configuration"
     )
     memory_sub.add_parser("status", help="Show current memory provider config")
+    memory_audit = memory_sub.add_parser(
+        "audit",
+        help="Read-only audit of built-in memory bloat, duplicates, and migration opportunities",
+    )
+    memory_audit.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON without showing secret values",
+    )
     memory_sub.add_parser("off", help="Disable external provider (built-in only)")
     _reset_parser = memory_sub.add_parser(
         "reset",
@@ -7331,6 +7340,10 @@ Examples:
             save_config(config)
             print("\n  ✓ Memory provider: built-in only")
             print("  Saved to config.yaml\n")
+        elif sub == "audit":
+            from hermes_cli.memory_audit import show_memory_audit
+
+            show_memory_audit(json_output=getattr(args, "json", False))
         elif sub == "reset":
             from hermes_constants import get_hermes_home, display_hermes_home
 
