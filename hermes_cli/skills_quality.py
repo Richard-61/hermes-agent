@@ -1,0 +1,218 @@
+"""Local skill quality checks for execution-ready Hermes skills.
+
+This is intentionally local-only and dependency-light. It does not update or
+install skills; it reports whether SKILL.md files contain the execution contract
+that makes skills reliable for agents: trigger, steps, verification, pitfalls.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import json
+from pathlib import Path
+from typing import Iterable
+
+from tools.skills_tool import _parse_frontmatter
+
+
+SECTION_PATTERNS: dict[str, tuple[str, ...]] = {
+    "trigger": (
+        "## when to use",
+        "## use when",
+        "## trigger",
+        "use this when",
+        "when helping",
+    ),
+    "steps": (
+        "## workflow",
+        "## steps",
+        "## procedure",
+        "## process",
+        "1.",
+    ),
+    "verification": (
+        "## verification",
+        "## validate",
+        "## testing",
+        "run tests",
+        "verify",
+    ),
+    "pitfalls": (
+        "## pitfalls",
+        "## warnings",
+        "## common errors",
+        "do not",
+        "avoid",
+        "never",
+    ),
+}
+
+_ALLOWED_LINKED_DIRS = {"references", "templates", "scripts", "assets"}
+
+
+@dataclass(frozen=True)
+class SkillQualityItem:
+    name: str
+    path: str
+    status: str
+    missing_metadata: list[str] = field(default_factory=list)
+    missing_sections: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SkillQualityFixAction:
+    skill: str
+    path: str
+    action: str
+    reason: str
+    suggested_sections: list[str] = field(default_factory=list)
+    priority: int = 0
+
+
+@dataclass(frozen=True)
+class SkillQualityFixPlan:
+    actions: list[SkillQualityFixAction]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读 dry-run：不会修改任何 skill 文件"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
+class SkillQualityReport:
+    skills: list[SkillQualityItem]
+
+
+def _has_section(text: str, patterns: Iterable[str]) -> bool:
+    lowered = text.lower()
+    return any(pattern in lowered for pattern in patterns)
+
+
+def _linked_file_warnings(skill_dir: Path) -> list[str]:
+    warnings: list[str] = []
+    for child in sorted(skill_dir.iterdir(), key=lambda p: p.name):
+        if child.name == "SKILL.md" or child.name.startswith("."):
+            continue
+        if child.is_dir():
+            if child.name not in _ALLOWED_LINKED_DIRS:
+                warnings.append(f"unexpected directory: {child.name}")
+            continue
+        warnings.append(child.name)
+    return warnings
+
+
+def audit_skill_file(skill_md: Path) -> SkillQualityItem:
+    try:
+        content = skill_md.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return SkillQualityItem(
+            name=skill_md.parent.name,
+            path=str(skill_md),
+            status="broken",
+            warnings=["SKILL.md is not valid UTF-8"],
+        )
+
+    frontmatter, body = _parse_frontmatter(content)
+    name = str(frontmatter.get("name") or skill_md.parent.name).strip() or skill_md.parent.name
+
+    missing_metadata = []
+    for key in ("name", "description"):
+        value = frontmatter.get(key)
+        if not isinstance(value, str) or not value.strip():
+            missing_metadata.append(key)
+
+    missing_sections = [
+        section for section, patterns in SECTION_PATTERNS.items()
+        if not _has_section(body, patterns)
+    ]
+    warnings = _linked_file_warnings(skill_md.parent)
+
+    status = "ok"
+    if missing_metadata or missing_sections or warnings:
+        status = "needs_work"
+
+    return SkillQualityItem(
+        name=name,
+        path=str(skill_md),
+        status=status,
+        missing_metadata=missing_metadata,
+        missing_sections=missing_sections,
+        warnings=warnings,
+    )
+
+
+def scan_skill_quality(skill_dirs: Iterable[Path]) -> SkillQualityReport:
+    items: list[SkillQualityItem] = []
+    seen_paths: set[Path] = set()
+    for root in skill_dirs:
+        root = Path(root).expanduser()
+        if not root.exists():
+            continue
+        for skill_md in sorted(root.rglob("SKILL.md")):
+            resolved = skill_md.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            if any(part in {".git", ".github", ".hub"} for part in skill_md.parts):
+                continue
+            items.append(audit_skill_file(skill_md))
+    return SkillQualityReport(skills=items)
+
+
+def summarize_quality(report: SkillQualityReport) -> dict[str, int]:
+    summary = {"total": len(report.skills), "ok": 0, "needs_work": 0, "broken": 0}
+    for item in report.skills:
+        summary[item.status] = summary.get(item.status, 0) + 1
+    return summary
+
+
+_SECTION_CN = {
+    "trigger": "触发条件",
+    "steps": "执行步骤",
+    "verification": "验证方式",
+    "pitfalls": "避坑提醒",
+}
+
+
+def _fix_priority(item: SkillQualityItem) -> int:
+    score = len(item.missing_sections) * 10 + len(item.missing_metadata) * 6 + len(item.warnings) * 4
+    name = item.name.lower()
+    if any(key in name for key in ("hermes", "claude", "codex", "feishu", "ios", "a-share", "xiaohongshu")):
+        score += 8
+    return score
+
+
+def build_quality_fix_plan(report: SkillQualityReport, top_n: int = 20) -> SkillQualityFixPlan:
+    """Build a Chinese-first, read-only skill repair plan."""
+    candidates = [item for item in report.skills if item.status != "ok"]
+    actions: list[SkillQualityFixAction] = []
+    for item in sorted(candidates, key=_fix_priority, reverse=True)[:top_n]:
+        suggested = [_SECTION_CN.get(section, section) for section in item.missing_sections]
+        if item.missing_metadata:
+            suggested.append("补齐 metadata：" + ", ".join(item.missing_metadata))
+        if item.warnings:
+            suggested.append("清理异常文件/目录")
+        reason_parts = []
+        if item.missing_sections:
+            reason_parts.append("缺少 " + ", ".join(suggested[: len(item.missing_sections)]))
+        if item.missing_metadata:
+            reason_parts.append("metadata 不完整")
+        if item.warnings:
+            reason_parts.append("存在非标准 linked files")
+        actions.append(SkillQualityFixAction(
+            skill=item.name,
+            path=item.path,
+            action="补齐中文执行契约",
+            reason="；".join(reason_parts) or "需要人工复核",
+            suggested_sections=suggested,
+            priority=_fix_priority(item),
+        ))
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "candidates": len(candidates),
+        "shown": len(actions),
+    }
+    return SkillQualityFixPlan(actions=actions, summary=summary)

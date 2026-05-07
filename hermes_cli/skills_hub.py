@@ -657,6 +657,73 @@ def do_list(source_filter: str = "all", console: Optional[Console] = None) -> No
     )
 
 
+def do_quality(skill_dirs: Optional[list[Path]] = None, console: Optional[Console] = None) -> None:
+    """Check installed skills for execution-readiness without mutating files."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_quality_fix_plan, scan_skill_quality, summarize_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    summary = summarize_quality(report)
+
+    c.print("\n[bold]Skill Quality[/]")
+    c.print(
+        f"[dim]{summary['total']} scanned, {summary['ok']} ok, "
+        f"{summary['needs_work']} need work, {summary['broken']} broken[/]"
+    )
+
+    table = Table(title="Skills needing attention")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("Status", style="dim")
+    table.add_column("Missing", max_width=60)
+    table.add_column("Warnings", max_width=50)
+
+    needs_attention = [item for item in report.skills if item.status != "ok"]
+    for item in needs_attention[:50]:
+        missing = []
+        if item.missing_metadata:
+            missing.append("metadata: " + ", ".join(item.missing_metadata))
+        if item.missing_sections:
+            missing.append(", ".join(item.missing_sections))
+        table.add_row(
+            item.name,
+            item.status,
+            "; ".join(missing) or "-",
+            ", ".join(item.warnings) or "-",
+        )
+
+    if needs_attention:
+        c.print(table)
+        hidden = len(needs_attention) - 50
+        if hidden > 0:
+            c.print(f"[dim]... {hidden} more skill(s) omitted[/]")
+        fix_plan = build_quality_fix_plan(report, top_n=12)
+        fix_table = Table(title="中文修复建议（只读 dry-run）")
+        fix_table.add_column("Skill", style="bold cyan")
+        fix_table.add_column("建议动作", style="yellow")
+        fix_table.add_column("优先级")
+        fix_table.add_column("建议补齐", max_width=50)
+        fix_table.add_column("原因", max_width=60)
+        for action in fix_plan.actions:
+            fix_table.add_row(
+                action.skill,
+                action.action,
+                str(action.priority),
+                ", ".join(action.suggested_sections) or "-",
+                action.reason,
+            )
+        c.print(fix_table)
+        c.print(
+            f"[dim]只读 dry-run：候选 {fix_plan.summary['candidates']} 个，"
+            f"本次展示 {fix_plan.summary['shown']} 个；不会修改任何 skill 文件。[/]"
+        )
+    else:
+        c.print("[green]All scanned skills contain the core execution contract.[/]")
+    c.print("[dim]No files were modified. Suggested sections: trigger, steps, verification, pitfalls.[/]\n")
+
+
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
     """Check hub-installed skills for upstream updates."""
     from tools.skills_hub import check_for_skill_updates
@@ -1134,6 +1201,8 @@ def skills_command(args) -> None:
         do_update(name=getattr(args, "name", None))
     elif action == "audit":
         do_audit(name=getattr(args, "name", None))
+    elif action == "quality":
+        do_quality()
     elif action == "uninstall":
         do_uninstall(args.name)
     elif action == "reset":

@@ -7124,6 +7124,11 @@ Examples:
         "name", nargs="?", help="Specific skill to audit (default: all)"
     )
 
+    skills_subparsers.add_parser(
+        "quality",
+        help="Check installed skills for execution-readiness without modifying files",
+    )
+
     skills_uninstall = skills_subparsers.add_parser(
         "uninstall", help="Remove a hub-installed skill"
     )
