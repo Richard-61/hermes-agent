@@ -6,6 +6,7 @@ from rich.console import Console
 from hermes_cli.skills_hub import do_quality
 from hermes_cli.skills_quality import (
     build_quality_fix_plan,
+    build_skill_focus_plan,
     scan_skill_quality,
     summarize_quality,
 )
@@ -176,17 +177,109 @@ description: Weak skill
     assert "No files were modified" in output
 
 
-def test_cli_skills_quality_routes_to_skills_command(monkeypatch):
+def test_build_skill_focus_plan_ranks_user_workflows_and_deprioritizes_irrelevant(tmp_path):
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "hermes-feishu-setup",
+        """---
+name: hermes-feishu-setup
+description: Hermes Feishu setup
+---
+# Hermes Feishu Setup
+""",
+    )
+    _write_skill(
+        skills_dir,
+        "whatsapp-bridge",
+        """---
+name: whatsapp-bridge
+description: WhatsApp bridge
+---
+# WhatsApp Bridge
+## When to Use
+Use this.
+## Steps
+1. Do it.
+## Verification
+Verify it.
+## Pitfalls
+Do not leak secrets.
+""",
+    )
+    _write_skill(
+        skills_dir,
+        "a-share-high-winrate",
+        """---
+name: a-share-high-winrate
+description: A share trading
+---
+# A Share
+## When to Use
+Use this.
+## Steps
+1. Do it.
+## Verification
+Verify it.
+## Pitfalls
+Do not leak secrets.
+""",
+    )
+
+    report = scan_skill_quality([skills_dir])
+    plan = build_skill_focus_plan(report, top_n=10)
+
+    assert plan.summary["dry_run"] == 1
+    assert plan.summary["files_modified"] == 0
+    assert plan.summary["shown"] == 3
+    assert plan.items[0].skill == "hermes-feishu-setup"
+    assert plan.items[0].domain in {"Hermes 核心", "飞书/消息入口"}
+    assert plan.items[0].recommendation == "优先修"
+    assert "中文" in plan.items[0].reason
+    low = {item.skill: item for item in plan.items}["whatsapp-bridge"]
+    assert low.recommendation == "暂不投入"
+    assert "用户不使用" in low.reason
+    assert "只读" in plan.to_json()
+
+
+def test_do_focus_prints_chinese_focus_plan_without_mutating_skills(tmp_path):
+    from hermes_cli.skills_hub import do_focus
+
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "ios-hermes-remote",
+        """---
+name: ios-hermes-remote
+description: iOS remote
+---
+# iOS Remote
+""",
+    )
+    console = Console(record=True, width=120, color_system=None)
+
+    do_focus(skill_dirs=[skills_dir], console=console, top=5)
+
+    output = console.export_text()
+    assert "中文优先 Skill 聚焦计划" in output
+    assert "ios-hermes-remote" in output
+    assert "优先修" in output
+    assert "只读 dry-run" in output
+    assert "No files were modified" in output
+
+
+def test_cli_skills_quality_and_focus_route_to_skills_command(monkeypatch):
     from hermes_cli.main import main
 
-    captured = {}
+    captured = []
 
     def fake_skills_command(args):
-        captured["action"] = args.skills_action
+        captured.append(args.skills_action)
 
     monkeypatch.setattr("hermes_cli.skills_hub.skills_command", fake_skills_command)
     monkeypatch.setattr(sys, "argv", ["hermes", "skills", "quality"])
-
+    main()
+    monkeypatch.setattr(sys, "argv", ["hermes", "skills", "focus", "--dry-run", "--top", "7"])
     main()
 
-    assert captured == {"action": "quality"}
+    assert captured == ["quality", "focus"]

@@ -7129,6 +7129,14 @@ Examples:
         help="Check installed skills for execution-readiness without modifying files",
     )
 
+    skills_focus = skills_subparsers.add_parser(
+        "focus",
+        help="Rank local skills by this user's workflows without modifying files",
+    )
+    skills_focus.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
+    skills_focus.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    skills_focus.add_argument("--top", type=int, default=20, help="Number of focused skills to show")
+
     skills_uninstall = skills_subparsers.add_parser(
         "uninstall", help="Remove a hub-installed skill"
     )

@@ -81,6 +81,27 @@ class SkillQualityFixPlan:
 
 
 @dataclass(frozen=True)
+class SkillFocusItem:
+    skill: str
+    path: str
+    domain: str
+    recommendation: str
+    reason: str
+    score: int = 0
+    status: str = "ok"
+
+
+@dataclass(frozen=True)
+class SkillFocusPlan:
+    items: list[SkillFocusItem]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读 dry-run：不会修改任何 skill 文件"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class SkillQualityReport:
     skills: list[SkillQualityItem]
 
@@ -216,3 +237,76 @@ def build_quality_fix_plan(report: SkillQualityReport, top_n: int = 20) -> Skill
         "shown": len(actions),
     }
     return SkillQualityFixPlan(actions=actions, summary=summary)
+
+
+_FOCUS_DOMAINS: tuple[tuple[str, tuple[str, ...], int], ...] = (
+    ("Hermes 核心", ("hermes", "gateway", "session", "memory"), 45),
+    ("模型编排", ("claude", "codex", "doubao", "mimo", "provider", "relay"), 42),
+    ("飞书/消息入口", ("feishu", "lark", "message", "gateway"), 40),
+    ("iOS Remote", ("ios", "iphone", "remote", "tmux"), 38),
+    ("A股自动化", ("a-share", "tushare", "stock", "trading", "quant"), 36),
+    ("小红书增长", ("xiaohongshu", "xhs", "rednote"), 34),
+    ("本地研发", ("github", "testing", "debug", "code", "python", "tdd"), 28),
+    ("知识/文档", ("ocr", "document", "obsidian", "youtube", "blog", "research"), 20),
+)
+
+_LOW_RELEVANCE_KEYS = ("whatsapp", "hud", "ui hub")
+
+
+def _focus_domain_and_score(item: SkillQualityItem) -> tuple[str, int]:
+    path = Path(item.path)
+    category = path.parent.parent.name if len(path.parents) >= 2 else ""
+    haystack = f"{item.name} {category}".lower()
+    best_domain = "通用/低频"
+    best_score = 8
+    for domain, keys, score in _FOCUS_DOMAINS:
+        if any(key in haystack for key in keys):
+            if score > best_score:
+                best_domain = domain
+                best_score = score
+    if item.status != "ok":
+        best_score += len(item.missing_sections) * 4 + len(item.missing_metadata) * 2 + len(item.warnings)
+    if any(key in haystack for key in _LOW_RELEVANCE_KEYS):
+        best_score -= 80
+    return best_domain, best_score
+
+
+def _focus_recommendation(item: SkillQualityItem, domain: str, score: int) -> tuple[str, str]:
+    haystack = f"{item.name} {item.path}".lower()
+    if any(key in haystack for key in _LOW_RELEVANCE_KEYS):
+        return "暂不投入", "用户不使用或明确不需要该方向；仅保留，不主动优化"
+    if item.status != "ok" and score >= 38:
+        missing = ", ".join(_SECTION_CN.get(section, section) for section in item.missing_sections) or "执行契约"
+        return "优先修", f"贴近你的高频工作流（{domain}），且需要补齐中文执行契约：{missing}"
+    if score >= 34:
+        return "重点保留", f"贴近你的高频工作流（{domain}），当前可作为核心能力保留"
+    if item.status != "ok":
+        return "低频待修", "不是当前最高频方向；先不批量修改，等真正用到再补齐"
+    return "观察", "当前质量可用但不属于最高频方向；不主动投入"
+
+
+def build_skill_focus_plan(report: SkillQualityReport, top_n: int = 20) -> SkillFocusPlan:
+    """Rank local skills by this user's real workflows without modifying files."""
+    items: list[SkillFocusItem] = []
+    for skill in report.skills:
+        domain, score = _focus_domain_and_score(skill)
+        recommendation, reason = _focus_recommendation(skill, domain, score)
+        items.append(SkillFocusItem(
+            skill=skill.name,
+            path=skill.path,
+            domain=domain,
+            recommendation=recommendation,
+            reason=reason,
+            score=score,
+            status=skill.status,
+        ))
+    ranked = sorted(items, key=lambda item: item.score, reverse=True)[:top_n]
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "total": len(report.skills),
+        "shown": len(ranked),
+        "priority": sum(1 for item in items if item.recommendation == "优先修"),
+        "deprioritized": sum(1 for item in items if item.recommendation == "暂不投入"),
+    }
+    return SkillFocusPlan(items=ranked, summary=summary)

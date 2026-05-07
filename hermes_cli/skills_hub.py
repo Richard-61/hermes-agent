@@ -724,6 +724,45 @@ def do_quality(skill_dirs: Optional[list[Path]] = None, console: Optional[Consol
     c.print("[dim]No files were modified. Suggested sections: trigger, steps, verification, pitfalls.[/]\n")
 
 
+def do_focus(
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    top: int = 20,
+    json_output: bool = False,
+) -> None:
+    """Rank installed skills by this user's workflows without mutating files."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_focus_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_focus_plan(report, top_n=top)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]中文优先 Skill 聚焦计划[/]")
+    c.print(
+        f"[dim]只读 dry-run：扫描 {plan.summary['total']} 个，展示 {plan.summary['shown']} 个，"
+        f"优先修 {plan.summary['priority']} 个，暂不投入 {plan.summary['deprioritized']} 个。[/]"
+    )
+    table = Table(title="按你的真实工作流排序")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("领域", style="green")
+    table.add_column("建议", style="yellow")
+    table.add_column("分数")
+    table.add_column("原因", max_width=70)
+    for item in plan.items:
+        table.add_row(item.skill, item.domain, item.recommendation, str(item.score), item.reason)
+    c.print(table)
+    c.print("[dim]只读 dry-run：不会修改、删除、安装任何 skill。No files were modified.[/]\n")
+
+
+
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
     """Check hub-installed skills for upstream updates."""
     from tools.skills_hub import check_for_skill_updates
@@ -1203,6 +1242,8 @@ def skills_command(args) -> None:
         do_audit(name=getattr(args, "name", None))
     elif action == "quality":
         do_quality()
+    elif action == "focus":
+        do_focus(top=getattr(args, "top", 20), json_output=getattr(args, "json", False))
     elif action == "uninstall":
         do_uninstall(args.name)
     elif action == "reset":
