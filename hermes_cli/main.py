@@ -4049,6 +4049,23 @@ def cmd_status(args):
     show_status(args)
 
 
+def cmd_health(args):
+    """Show a concise Hermes health summary."""
+    from hermes_cli.health import show_health
+
+    show_health(args)
+
+
+def cmd_optimize(args):
+    """Show conservative local Hermes optimization summaries."""
+    from hermes_cli.optimize import show_optimize_local
+
+    if getattr(args, "optimize_action", None) == "local":
+        show_optimize_local(args)
+        return
+    raise SystemExit("Usage: hermes optimize local --dry-run [--json]")
+
+
 def cmd_cron(args):
     """Cron job management."""
     from hermes_cli.cron import cron_command
@@ -6092,6 +6109,7 @@ Examples:
     hermes -c                     Resume the most recent session
     hermes -c "my project"        Resume a session by name (latest in lineage)
     hermes --resume <session_id>  Resume a specific session by ID
+    hermes ls                     List recent session IDs for resume
     hermes setup                  Run setup wizard
     hermes logout                 Clear stored authentication
     hermes auth add <provider>    Add a pooled credential
@@ -6220,6 +6238,7 @@ For more help on a command:
             "copilot-acp",
             "copilot",
             "anthropic",
+            "deepseek",
             "gemini",
             "xai",
             "ollama-cloud",
@@ -6666,6 +6685,43 @@ For more help on a command:
     status_parser.set_defaults(func=cmd_status)
 
     # =========================================================================
+    # health command
+    # =========================================================================
+    health_parser = subparsers.add_parser(
+        "health",
+        help="Show concise local Hermes health summary",
+        description="Display a compact no-secret health snapshot for local Hermes operations",
+    )
+    health_parser.add_argument(
+        "--json", action="store_true", help="Print machine-readable JSON"
+    )
+    health_parser.set_defaults(func=cmd_health)
+
+    # =========================================================================
+    # optimize command
+    # =========================================================================
+    optimize_parser = subparsers.add_parser(
+        "optimize",
+        help="Run conservative local Hermes optimization checks",
+        description="Aggregate safe local diagnostics into a Chinese-first dry-run optimization report.",
+    )
+    optimize_subparsers = optimize_parser.add_subparsers(dest="optimize_action")
+    optimize_local = optimize_subparsers.add_parser(
+        "local",
+        help="Show read-only local optimization summary",
+        description="Summarize health, memory, and skills optimization signals without modifying files.",
+    )
+    optimize_local.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Required safety mode; no files are modified",
+    )
+    optimize_local.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    optimize_local.set_defaults(func=cmd_optimize)
+    optimize_parser.set_defaults(func=cmd_optimize)
+
+    # =========================================================================
     # cron command
     # =========================================================================
     cron_parser = subparsers.add_parser(
@@ -6701,7 +6757,18 @@ For more help on a command:
     )
     cron_create.add_argument(
         "--script",
-        help="Path to a Python script whose stdout is injected into the prompt each run",
+        help=(
+            "Path to a script under ~/.hermes/scripts/. Default mode injects stdout "
+            "into the agent prompt; with --no-agent the script is the job and stdout "
+            "is delivered directly. .sh/.bash files run via bash, everything else via Python."
+        ),
+    )
+    cron_create.add_argument(
+        "--no-agent",
+        dest="no_agent",
+        action="store_true",
+        default=False,
+        help="Skip the LLM entirely; run --script on schedule and deliver stdout directly. Empty stdout is silent.",
     )
 
     # cron edit
@@ -6739,7 +6806,25 @@ For more help on a command:
     )
     cron_edit.add_argument(
         "--script",
-        help="Path to a Python script whose stdout is injected into the prompt each run. Pass empty string to clear.",
+        help=(
+            "Path to a script under ~/.hermes/scripts/. Pass empty string to clear. "
+            "With --no-agent the script is the job; otherwise stdout is injected into the agent prompt."
+        ),
+    )
+    cron_edit.add_argument(
+        "--no-agent",
+        dest="no_agent",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Enable no-agent mode on this job; requires --script or an existing script.",
+    )
+    cron_edit.add_argument(
+        "--agent",
+        dest="no_agent",
+        action="store_const",
+        const=False,
+        help="Disable no-agent mode and use normal LLM-driven cron execution.",
     )
 
     # lifecycle actions
@@ -7124,6 +7209,43 @@ Examples:
         "name", nargs="?", help="Specific skill to audit (default: all)"
     )
 
+    skills_subparsers.add_parser(
+        "quality",
+        help="Check installed skills for execution-readiness without modifying files",
+    )
+
+    skills_focus = skills_subparsers.add_parser(
+        "focus",
+        help="Rank local skills by this user's workflows without modifying files",
+    )
+    skills_focus.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
+    skills_focus.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    skills_focus.add_argument("--top", type=int, default=20, help="Number of focused skills to show")
+
+    skills_next = skills_subparsers.add_parser(
+        "next",
+        help="Show the single next useful skill optimization without modifying files",
+    )
+    skills_next.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
+    skills_next.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
+    skills_repair_one = skills_subparsers.add_parser(
+        "repair-one",
+        help="Show a Chinese patch preview for exactly one skill without modifying files",
+    )
+    skills_repair_one.add_argument("skill", nargs="?", help="Skill name to preview (default: skills next pick)")
+    skills_repair_one.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
+    skills_repair_one.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
+    skills_slim = skills_subparsers.add_parser(
+        "slim",
+        help="Find large skills to split into references without modifying files",
+    )
+    skills_slim.add_argument("--dry-run", action="store_true", default=True, help="Read-only preview only (default)")
+    skills_slim.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    skills_slim.add_argument("--top", type=int, default=20, help="Number of large skills to show")
+    skills_slim.add_argument("--min-bytes", type=int, default=12000, help="Minimum SKILL.md size to report")
+
     skills_uninstall = skills_subparsers.add_parser(
         "uninstall", help="Remove a hub-installed skill"
     )
@@ -7301,6 +7423,30 @@ Examples:
         "setup", help="Interactive provider selection and configuration"
     )
     memory_sub.add_parser("status", help="Show current memory provider config")
+    memory_audit = memory_sub.add_parser(
+        "audit",
+        help="Read-only audit of built-in memory bloat, duplicates, and migration opportunities",
+    )
+    memory_audit.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON without showing secret values",
+    )
+    memory_compact = memory_sub.add_parser(
+        "compact",
+        help="中文优先的 built-in memory 压缩预览；默认只读 dry-run",
+    )
+    memory_compact.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Only preview safe compaction suggestions; never modify memory files",
+    )
+    memory_compact.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON without showing secret values",
+    )
     memory_sub.add_parser("off", help="Disable external provider (built-in only)")
     _reset_parser = memory_sub.add_parser(
         "reset",
@@ -7331,6 +7477,14 @@ Examples:
             save_config(config)
             print("\n  ✓ Memory provider: built-in only")
             print("  Saved to config.yaml\n")
+        elif sub == "audit":
+            from hermes_cli.memory_audit import show_memory_audit
+
+            show_memory_audit(json_output=getattr(args, "json", False))
+        elif sub == "compact":
+            from hermes_cli.memory_audit import show_memory_compact_plan
+
+            show_memory_compact_plan(json_output=getattr(args, "json", False))
         elif sub == "reset":
             from hermes_constants import get_hermes_home, display_hermes_home
 
@@ -7532,6 +7686,21 @@ Examples:
     mcp_parser.set_defaults(func=cmd_mcp)
 
     # =========================================================================
+    # ls command — short alias for listing resumable session IDs
+    # =========================================================================
+    ls_parser = subparsers.add_parser(
+        "ls",
+        help="List recent session IDs for resume",
+        description="List recent active Hermes sessions and show resume commands",
+    )
+    ls_parser.add_argument(
+        "--source", help="Filter by source (cli, telegram, discord, etc.)"
+    )
+    ls_parser.add_argument(
+        "--limit", type=int, default=20, help="Max sessions to show"
+    )
+
+    # =========================================================================
     # sessions command
     # =========================================================================
     sessions_parser = subparsers.add_parser(
@@ -7597,6 +7766,81 @@ Examples:
         "--limit", type=int, default=50, help="Max sessions to load (default: 50)"
     )
 
+    def _print_recent_sessions(sessions, *, include_resume_hint: bool = False) -> None:
+        def _display_width(text: str) -> int:
+            import unicodedata
+
+            width = 0
+            for ch in text:
+                if unicodedata.combining(ch):
+                    continue
+                width += 2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1
+            return width
+
+        def _cell(value, width: int = 20) -> str:
+            text = str(value or "")
+            out = ""
+            used = 0
+            for ch in text:
+                ch_width = _display_width(ch)
+                if used + ch_width > width:
+                    break
+                out += ch
+                used += ch_width
+            if len(out) < len(text):
+                while out and used + 1 > width:
+                    removed = out[-1]
+                    out = out[:-1]
+                    used -= _display_width(removed)
+                out += "…"
+                used += 1
+            return out + (" " * max(0, width - used))
+
+        if not sessions:
+            print("No sessions found.")
+            return
+        title_width = 20
+        preview_width = 60
+        print(
+            f"{_cell('Title', title_width)}  {_cell('Preview', preview_width)}  "
+            f"{'Last Active':<13} {'Src':<6} {'ID'}"
+        )
+        print("─" * 118)
+        for s in sessions:
+            title = _cell(s.get("title") or "—", title_width)
+            preview = _cell(s.get("preview") or "", preview_width)
+            last_active = _relative_time(s.get("last_active"))
+            source = (s.get("source") or "")[:6]
+            sid = s["id"]
+            print(f"{title}  {preview}  {last_active:<13} {source:<6} {sid}")
+        if include_resume_hint:
+            print()
+            print("Resume with: hermes --resume <ID>")
+            if sessions:
+                print(f"Most recent: hermes --resume {sessions[0]['id']}")
+
+    def _list_recent_sessions_command(args) -> None:
+        try:
+            from hermes_state import SessionDB
+
+            db = SessionDB()
+        except Exception as e:
+            print(f"Error: Could not open session database: {e}")
+            return
+
+        source = getattr(args, "source", None) or "cli"
+        exclude_sources = None
+        limit = getattr(args, "limit", 20) or 20
+        try:
+            sessions = db.list_sessions_rich(
+                source=source, exclude_sources=exclude_sources, limit=limit
+            )
+            _print_recent_sessions(sessions, include_resume_hint=True)
+        finally:
+            db.close()
+
+    ls_parser.set_defaults(func=_list_recent_sessions_command)
+
     def _confirm_prompt(prompt: str) -> bool:
         """Prompt for y/N confirmation, safe against non-TTY environments."""
         try:
@@ -7625,30 +7869,7 @@ Examples:
             sessions = db.list_sessions_rich(
                 source=args.source, exclude_sources=_exclude, limit=args.limit
             )
-            if not sessions:
-                print("No sessions found.")
-                return
-            has_titles = any(s.get("title") for s in sessions)
-            if has_titles:
-                print(f"{'Title':<32} {'Preview':<40} {'Last Active':<13} {'ID'}")
-                print("─" * 110)
-            else:
-                print(f"{'Preview':<50} {'Last Active':<13} {'Src':<6} {'ID'}")
-                print("─" * 95)
-            for s in sessions:
-                last_active = _relative_time(s.get("last_active"))
-                preview = (
-                    s.get("preview", "")[:38]
-                    if has_titles
-                    else s.get("preview", "")[:48]
-                )
-                if has_titles:
-                    title = (s.get("title") or "—")[:30]
-                    sid = s["id"]
-                    print(f"{title:<32} {preview:<40} {last_active:<13} {sid}")
-                else:
-                    sid = s["id"]
-                    print(f"{preview:<50} {last_active:<13} {s['source']:<6} {sid}")
+            _print_recent_sessions(sessions)
 
         elif action == "export":
             if args.session_id:

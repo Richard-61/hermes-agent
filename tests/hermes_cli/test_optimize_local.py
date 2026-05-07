@@ -1,0 +1,102 @@
+import json
+import sys
+from types import SimpleNamespace
+
+from rich.console import Console
+
+from hermes_cli.optimize import collect_optimize_local, show_optimize_local
+
+
+class _Report:
+    def __init__(self, summary):
+        self.summary = summary
+
+
+def test_collect_optimize_local_is_read_only_and_prioritizes_user_workflow():
+    report = collect_optimize_local(
+        health_fn=lambda: SimpleNamespace(overall_status="warn"),
+        memory_audit_fn=lambda: _Report({
+            "warnings": 0,
+            "over_budget": 0,
+            "duplicate_lines": 0,
+            "secret_like_findings": 0,
+        }),
+        memory_compact_fn=lambda: _Report({
+            "actions": 2,
+            "estimated_saved_chars": 123,
+            "files_modified": 0,
+        }),
+        skills_quality_fn=lambda: _Report({"total": 131, "ok": 131, "needs_work": 0, "broken": 0}),
+        skills_slim_fn=lambda: _Report({"dry_run": 1, "candidates": 0, "files_modified": 0}),
+    )
+
+    assert report.summary == {
+        "dry_run": 1,
+        "files_modified": 0,
+        "components": 5,
+        "warnings": 1,
+        "errors": 0,
+        "next_actions": 1,
+    }
+    names = [item.name for item in report.items]
+    assert names == ["health", "memory", "memory_compact", "skills_quality", "skills_slim"]
+    assert report.items[0].status == "warn"
+    assert report.next_actions[0].startswith("先处理 health")
+
+
+def test_collect_optimize_local_redacts_secret_like_error_messages():
+    def raises_secret():
+        raise RuntimeError("token=sk-should-not-be-printed")
+
+    report = collect_optimize_local(
+        health_fn=raises_secret,
+        memory_audit_fn=lambda: _Report({}),
+        memory_compact_fn=lambda: _Report({}),
+        skills_quality_fn=lambda: _Report({}),
+        skills_slim_fn=lambda: _Report({}),
+    )
+
+    encoded = report.to_json()
+    assert "sk-should-not-be-printed" not in encoded
+    assert "[redacted]" in encoded
+    assert report.summary["errors"] == 1
+
+
+def test_show_optimize_local_json_and_table_are_chinese_and_read_only(capsys):
+    report = collect_optimize_local(
+        health_fn=lambda: SimpleNamespace(overall_status="ok"),
+        memory_audit_fn=lambda: _Report({"warnings": 0, "secret_like_findings": 0}),
+        memory_compact_fn=lambda: _Report({"actions": 0, "estimated_saved_chars": 0, "files_modified": 0}),
+        skills_quality_fn=lambda: _Report({"total": 131, "ok": 131, "needs_work": 0, "broken": 0}),
+        skills_slim_fn=lambda: _Report({"candidates": 0, "files_modified": 0}),
+    )
+
+    show_optimize_local(SimpleNamespace(json=True), report=report)
+    data = json.loads(capsys.readouterr().out)
+    assert data["summary"]["dry_run"] == 1
+    assert data["summary"]["files_modified"] == 0
+
+    console = Console(record=True, width=120, color_system=None)
+    show_optimize_local(SimpleNamespace(json=False), console=console, report=report)
+    output = console.export_text()
+    assert "Hermes 本地优化体检" in output
+    assert "只读 dry-run" in output
+    assert "不会修改文件" in output
+
+
+def test_cli_optimize_local_routes_to_optimize_command(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_show(args):
+        captured["json"] = args.json
+        captured["optimize_action"] = args.optimize_action
+        captured["dry_run"] = args.dry_run
+
+    monkeypatch.setattr("hermes_cli.optimize.show_optimize_local", fake_show)
+    monkeypatch.setattr(sys, "argv", ["hermes", "optimize", "local", "--dry-run", "--json"])
+
+    main()
+
+    assert captured == {"json": True, "optimize_action": "local", "dry_run": True}

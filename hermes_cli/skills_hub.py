@@ -657,6 +657,243 @@ def do_list(source_filter: str = "all", console: Optional[Console] = None) -> No
     )
 
 
+def do_quality(skill_dirs: Optional[list[Path]] = None, console: Optional[Console] = None) -> None:
+    """Check installed skills for execution-readiness without mutating files."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_quality_fix_plan, scan_skill_quality, summarize_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    summary = summarize_quality(report)
+
+    c.print("\n[bold]Skill Quality[/]")
+    c.print(
+        f"[dim]{summary['total']} scanned, {summary['ok']} ok, "
+        f"{summary['needs_work']} need work, {summary['broken']} broken[/]"
+    )
+
+    table = Table(title="Skills needing attention")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("Status", style="dim")
+    table.add_column("Missing", max_width=60)
+    table.add_column("Warnings", max_width=50)
+
+    needs_attention = [item for item in report.skills if item.status != "ok"]
+    for item in needs_attention[:50]:
+        missing = []
+        if item.missing_metadata:
+            missing.append("metadata: " + ", ".join(item.missing_metadata))
+        if item.missing_sections:
+            missing.append(", ".join(item.missing_sections))
+        table.add_row(
+            item.name,
+            item.status,
+            "; ".join(missing) or "-",
+            ", ".join(item.warnings) or "-",
+        )
+
+    if needs_attention:
+        c.print(table)
+        hidden = len(needs_attention) - 50
+        if hidden > 0:
+            c.print(f"[dim]... {hidden} more skill(s) omitted[/]")
+        fix_plan = build_quality_fix_plan(report, top_n=12)
+        fix_table = Table(title="中文修复建议（只读 dry-run）")
+        fix_table.add_column("Skill", style="bold cyan")
+        fix_table.add_column("建议动作", style="yellow")
+        fix_table.add_column("优先级")
+        fix_table.add_column("建议补齐", max_width=50)
+        fix_table.add_column("原因", max_width=60)
+        for action in fix_plan.actions:
+            fix_table.add_row(
+                action.skill,
+                action.action,
+                str(action.priority),
+                ", ".join(action.suggested_sections) or "-",
+                action.reason,
+            )
+        c.print(fix_table)
+        c.print(
+            f"[dim]只读 dry-run：候选 {fix_plan.summary['candidates']} 个，"
+            f"本次展示 {fix_plan.summary['shown']} 个；不会修改任何 skill 文件。[/]"
+        )
+    else:
+        c.print("[green]All scanned skills contain the core execution contract.[/]")
+    c.print("[dim]No files were modified. Suggested sections: trigger, steps, verification, pitfalls.[/]\n")
+
+
+def do_focus(
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    top: int = 20,
+    json_output: bool = False,
+) -> None:
+    """Rank installed skills by this user's workflows without mutating files."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_focus_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_focus_plan(report, top_n=top)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]中文优先 Skill 聚焦计划[/]")
+    c.print(
+        f"[dim]只读 dry-run：扫描 {plan.summary['total']} 个，展示 {plan.summary['shown']} 个，"
+        f"优先修 {plan.summary['priority']} 个，暂不投入 {plan.summary['deprioritized']} 个。[/]"
+    )
+    table = Table(title="按你的真实工作流排序")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("领域", style="green")
+    table.add_column("建议", style="yellow")
+    table.add_column("分数")
+    table.add_column("原因", max_width=70)
+    for item in plan.items:
+        table.add_row(item.skill, item.domain, item.recommendation, str(item.score), item.reason)
+    c.print(table)
+    c.print("[dim]只读 dry-run：不会修改、删除、安装任何 skill。No files were modified.[/]\n")
+
+
+
+def do_next(
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    json_output: bool = False,
+) -> None:
+    """Show the single next useful skill optimization without mutating files."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_next_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_next_plan(report)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]下一步 Skill 优化建议[/]")
+    c.print(
+        f"[dim]只读 dry-run：候选 {plan.summary.get('candidates', 0)} 个，"
+        f"本次只展示 1 个；不会修改任何 skill 文件。[/]"
+    )
+    if plan.next is None:
+        c.print("[green]当前没有需要立即处理的 skill。[/]")
+    else:
+        table = Table(title="最值得先修的一个")
+        table.add_column("Skill", style="bold cyan")
+        table.add_column("领域", style="green")
+        table.add_column("建议", style="yellow")
+        table.add_column("建议补齐", max_width=50)
+        table.add_column("命令", max_width=50)
+        table.add_row(
+            plan.next.skill,
+            plan.next.domain,
+            plan.next.recommendation,
+            ", ".join(plan.next.suggested_sections),
+            plan.next.command,
+        )
+        c.print(table)
+        c.print(f"[dim]{plan.next.reason}[/]")
+    c.print("[dim]只读 dry-run：真正 apply 前必须备份并确认。No files were modified.[/]\n")
+
+
+def do_repair_one(
+    skill: Optional[str] = None,
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    json_output: bool = False,
+) -> None:
+    """Show a read-only Chinese patch preview for exactly one skill."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_repair_one_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_repair_one_plan(report, skill_name=skill)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]单个 Skill 补丁预览[/]")
+    c.print(
+        f"[dim]只读 dry-run：skill={plan.skill or '-'}，"
+        f"files_modified={plan.summary.get('files_modified', 0)}；不会修改任何 skill 文件。[/]"
+    )
+    if plan.summary.get("found", 0) == 0:
+        c.print(f"[yellow]{plan.reason}[/]")
+    else:
+        table = Table(title="建议补丁")
+        table.add_column("Skill", style="bold cyan")
+        table.add_column("动作", style="yellow")
+        table.add_column("建议补齐", max_width=50)
+        table.add_row(plan.skill, plan.action, ", ".join(plan.suggested_sections))
+        c.print(table)
+        c.print(f"[dim]{plan.reason}[/]")
+        c.print("[bold]Patch preview[/]")
+        c.print(plan.patch_preview)
+    c.print("[dim]只读 dry-run：真正 apply 前必须备份、看 diff 并确认。No files were modified.[/]\n")
+
+
+def do_slim(
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    top: int = 20,
+    min_bytes: int = 12000,
+    json_output: bool = False,
+    dry_run: bool = True,
+) -> None:
+    """Show large-skill slimming candidates without reading or mutating skill bodies."""
+    if not dry_run:
+        raise NotImplementedError("skills slim 目前仅支持只读 dry-run，不支持自动修改文件")
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_slim_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_slim_plan(report, top_n=top, min_bytes=min_bytes)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]Skill 瘦身计划[/]")
+    c.print(
+        f"[dim]只读 dry-run：候选 {plan.summary['candidates']} 个，展示 {plan.summary['shown']} 个，"
+        f"阈值 {plan.summary['min_bytes']} bytes；不会读取/输出正文，不会修改文件。[/]"
+    )
+    table = Table(title="建议拆到 references/ 的大 skill")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("领域", style="green")
+    table.add_column("大小")
+    table.add_column("建议", style="yellow")
+    table.add_column("瘦身方式", max_width=70)
+    for item in plan.items:
+        table.add_row(item.skill, item.domain, str(item.bytes), item.recommendation, item.suggestion)
+    c.print(table)
+    c.print("[dim]只读 dry-run：只显示文件大小和拆分建议，不输出正文。No files were modified.[/]\n")
+
+
+
+
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
     """Check hub-installed skills for upstream updates."""
     from tools.skills_hub import check_for_skill_updates
@@ -1134,6 +1371,21 @@ def skills_command(args) -> None:
         do_update(name=getattr(args, "name", None))
     elif action == "audit":
         do_audit(name=getattr(args, "name", None))
+    elif action == "quality":
+        do_quality()
+    elif action == "focus":
+        do_focus(top=getattr(args, "top", 20), json_output=getattr(args, "json", False))
+    elif action == "next":
+        do_next(json_output=getattr(args, "json", False))
+    elif action == "repair-one":
+        do_repair_one(skill=getattr(args, "skill", None), json_output=getattr(args, "json", False))
+    elif action == "slim":
+        do_slim(
+            top=getattr(args, "top", 20),
+            min_bytes=getattr(args, "min_bytes", 12000),
+            json_output=getattr(args, "json", False),
+            dry_run=getattr(args, "dry_run", True),
+        )
     elif action == "uninstall":
         do_uninstall(args.name)
     elif action == "reset":
