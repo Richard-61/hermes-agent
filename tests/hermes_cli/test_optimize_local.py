@@ -4,7 +4,12 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
-from hermes_cli.optimize import collect_optimize_local, show_optimize_local
+from hermes_cli.optimize import (
+    collect_backup_inventory,
+    collect_optimize_local,
+    show_backup_inventory,
+    show_optimize_local,
+)
 
 
 class _Report:
@@ -100,3 +105,64 @@ def test_cli_optimize_local_routes_to_optimize_command(monkeypatch):
     main()
 
     assert captured == {"json": True, "optimize_action": "local", "dry_run": True}
+
+
+def test_collect_backup_inventory_is_metadata_only_and_chinese_restore_hint(tmp_path):
+    backup_root = tmp_path / "backups"
+    memory = backup_root / "memory-compact-20260507-162029"
+    skill = backup_root / "skills-bulk-slim-20260507-160952"
+    memory.mkdir(parents=True)
+    skill.mkdir(parents=True)
+    (memory / "MEMORY.md.before").write_text("token=sk-should-not-be-read", encoding="utf-8")
+    (skill / "SKILL.md.before").write_text("old skill body", encoding="utf-8")
+
+    report = collect_backup_inventory(backup_root=backup_root, top_n=10)
+
+    assert report.summary["dry_run"] == 1
+    assert report.summary["files_modified"] == 0
+    assert report.summary["backup_sets"] == 2
+    assert report.summary["memory_sets"] == 1
+    assert report.summary["skill_sets"] == 1
+    assert [item.category for item in report.items] == ["memory", "skills"]
+    encoded = report.to_json()
+    assert "sk-should-not-be-read" not in encoded
+    assert "真正恢复前先看 diff" in encoded
+
+
+def test_show_backup_inventory_json_and_table_are_read_only(tmp_path, capsys):
+    backup_root = tmp_path / "backups"
+    one = backup_root / "skills-final-polish-20260507-165350"
+    one.mkdir(parents=True)
+    (one / "SKILL.md.before").write_text("safe placeholder", encoding="utf-8")
+    report = collect_backup_inventory(backup_root=backup_root)
+
+    show_backup_inventory(SimpleNamespace(json=True), report=report)
+    data = json.loads(capsys.readouterr().out)
+    assert data["summary"]["dry_run"] == 1
+    assert data["summary"]["files_modified"] == 0
+
+    console = Console(record=True, width=120, color_system=None)
+    show_backup_inventory(SimpleNamespace(json=False), console=console, report=report)
+    output = console.export_text()
+    assert "Hermes 备份清单" in output
+    assert "只读 dry-run" in output
+    assert "不会恢复或删除任何文件" in output
+
+
+def test_cli_optimize_backups_routes_to_backup_inventory(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_show(args):
+        captured["json"] = args.json
+        captured["optimize_action"] = args.optimize_action
+        captured["dry_run"] = args.dry_run
+        captured["top"] = args.top
+
+    monkeypatch.setattr("hermes_cli.optimize.show_backup_inventory", fake_show)
+    monkeypatch.setattr(sys, "argv", ["hermes", "optimize", "backups", "--dry-run", "--json", "--top", "5"])
+
+    main()
+
+    assert captured == {"json": True, "optimize_action": "backups", "dry_run": True, "top": 5}

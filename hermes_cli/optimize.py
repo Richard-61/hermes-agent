@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Callable, Any
 
 from rich.console import Console
@@ -31,6 +32,26 @@ class OptimizeLocalItem:
 
 
 @dataclass(frozen=True)
+class BackupInventoryItem:
+    name: str
+    path: str
+    category: str
+    files: int
+    bytes: int
+    restore_hint: str
+
+
+@dataclass(frozen=True)
+class BackupInventoryReport:
+    items: list[BackupInventoryItem]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读 dry-run：只列出备份元数据；不会恢复或删除任何文件；真正恢复前先看 diff"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class OptimizeLocalReport:
     items: list[OptimizeLocalItem]
     next_actions: list[str]
@@ -43,6 +64,39 @@ class OptimizeLocalReport:
 
 def _redact(text: str) -> str:
     return _SECRET_RE.sub("[redacted]", text)
+
+
+def _backup_category(name: str) -> str:
+    lowered = name.lower()
+    if lowered.startswith("memory"):
+        return "memory"
+    if lowered.startswith("skills"):
+        return "skills"
+    if lowered.startswith("skill"):
+        return "skill"
+    return "other"
+
+
+def _restore_hint(category: str) -> str:
+    if category == "memory":
+        return "恢复前先 diff MEMORY.md/USER.md，再手工复制 .before 文件"
+    if category in {"skill", "skills"}:
+        return "恢复前先 diff SKILL.md/references，再按单个 skill 回滚"
+    return "真正恢复前先看 diff，并只回滚明确需要的文件"
+
+
+def _directory_size_and_files(path: Path) -> tuple[int, int]:
+    files = 0
+    size = 0
+    for child in path.rglob("*"):
+        if not child.is_file():
+            continue
+        files += 1
+        try:
+            size += child.stat().st_size
+        except OSError:
+            continue
+    return files, size
 
 
 def _safe_item(name: str, fn: Callable[[], Any], formatter: Callable[[Any], OptimizeLocalItem]) -> OptimizeLocalItem:
@@ -184,6 +238,41 @@ def _default_skills_slim_fn() -> Any:
     return build_skill_slim_plan(_default_skills_report(), top_n=8)
 
 
+def collect_backup_inventory(
+    backup_root: Path | None = None,
+    top_n: int = 12,
+) -> BackupInventoryReport:
+    """Collect metadata-only inventory of local Hermes backups."""
+    root = Path(backup_root).expanduser() if backup_root is not None else Path.home() / ".hermes-backups"
+    items: list[BackupInventoryItem] = []
+    if root.exists():
+        priority = {"memory": 0, "skills": 1, "skill": 1, "other": 2}
+        dirs = [child for child in root.iterdir() if child.is_dir()]
+        dirs.sort(key=lambda p: (priority.get(_backup_category(p.name), 9), -p.stat().st_mtime, p.name))
+        for child in dirs[:top_n]:
+            files, size = _directory_size_and_files(child)
+            category = _backup_category(child.name)
+            items.append(BackupInventoryItem(
+                name=_redact(child.name),
+                path=_redact(str(child)),
+                category=category,
+                files=files,
+                bytes=size,
+                restore_hint=_restore_hint(category),
+            ))
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "backup_sets": len(items),
+        "total_files": sum(item.files for item in items),
+        "total_bytes": sum(item.bytes for item in items),
+        "memory_sets": sum(1 for item in items if item.category == "memory"),
+        "skill_sets": sum(1 for item in items if item.category in {"skill", "skills"}),
+        "other_sets": sum(1 for item in items if item.category == "other"),
+    }
+    return BackupInventoryReport(items=items, summary=summary)
+
+
 def collect_optimize_local(
     health_fn: Callable[[], Any] | None = None,
     memory_audit_fn: Callable[[], Any] | None = None,
@@ -216,6 +305,34 @@ def collect_optimize_local(
         "next_actions": len(next_actions),
     }
     return OptimizeLocalReport(items=items, next_actions=next_actions, summary=summary)
+
+
+def show_backup_inventory(
+    args: Any,
+    console: Console | None = None,
+    report: BackupInventoryReport | None = None,
+) -> BackupInventoryReport:
+    top_n = int(getattr(args, "top", 12) or 12)
+    report = report or collect_backup_inventory(top_n=top_n)
+    if getattr(args, "json", False):
+        print(report.to_json())
+        return report
+
+    c = console or Console()
+    table = Table(title="Hermes 备份清单（只读 dry-run）")
+    table.add_column("备份集", style="bold cyan")
+    table.add_column("类型")
+    table.add_column("文件数")
+    table.add_column("大小")
+    table.add_column("恢复提示")
+    for item in report.items:
+        table.add_row(item.name, item.category, str(item.files), str(item.bytes), item.restore_hint)
+    if not report.items:
+        table.add_row("无", "-", "0", "0", "未发现 ~/.hermes-backups 下的备份集")
+    c.print(table)
+    c.print(report.safety_note)
+    c.print("不会恢复或删除任何文件；如需回滚，先定位单个备份集并人工 diff。")
+    return report
 
 
 def show_optimize_local(
