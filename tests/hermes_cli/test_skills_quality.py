@@ -7,6 +7,7 @@ from hermes_cli.skills_hub import do_quality
 from hermes_cli.skills_quality import (
     build_quality_fix_plan,
     build_skill_focus_plan,
+    build_skill_next_plan,
     scan_skill_quality,
     summarize_quality,
 )
@@ -268,7 +269,74 @@ description: iOS remote
     assert "No files were modified" in output
 
 
-def test_cli_skills_quality_and_focus_route_to_skills_command(monkeypatch):
+def test_build_skill_next_plan_selects_single_safe_next_action(tmp_path):
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "claude-code",
+        """---
+name: claude-code
+description: Claude Code
+---
+# Claude Code
+""",
+    )
+    _write_skill(
+        skills_dir,
+        "whatsapp-bridge",
+        """---
+name: whatsapp-bridge
+description: WhatsApp bridge
+---
+# WhatsApp Bridge
+""",
+    )
+
+    report = scan_skill_quality([skills_dir])
+    plan = build_skill_next_plan(report)
+
+    assert plan.summary["dry_run"] == 1
+    assert plan.summary["files_modified"] == 0
+    assert plan.summary["candidates"] == 2
+    assert plan.next.skill == "claude-code"
+    assert plan.next.recommendation == "下一步优先修"
+    assert plan.next.command.startswith("hermes skills quality")
+    assert "触发条件" in plan.next.suggested_sections
+    assert "中文" in plan.next.reason
+    assert "只读" in plan.to_json()
+
+
+def test_do_next_prints_single_chinese_next_step_and_json(tmp_path, capsys):
+    from hermes_cli.skills_hub import do_next
+
+    skills_dir = tmp_path / "skills"
+    _write_skill(
+        skills_dir,
+        "hermes-feishu-setup",
+        """---
+name: hermes-feishu-setup
+description: Hermes Feishu setup
+---
+# Hermes Feishu Setup
+""",
+    )
+    console = Console(record=True, width=120, color_system=None)
+
+    do_next(skill_dirs=[skills_dir], console=console)
+    output = console.export_text()
+    assert "下一步 Skill 优化建议" in output
+    assert "hermes-feishu-setup" in output
+    assert "下一步优先修" in output
+    assert "只读 dry-run" in output
+    assert "No files were modified" in output
+
+    do_next(skill_dirs=[skills_dir], console=console, json_output=True)
+    json_output = capsys.readouterr().out
+    assert '"files_modified": 0' in json_output
+    assert "hermes-feishu-setup" in json_output
+
+
+def test_cli_skills_quality_focus_and_next_route_to_skills_command(monkeypatch):
     from hermes_cli.main import main
 
     captured = []
@@ -281,5 +349,7 @@ def test_cli_skills_quality_and_focus_route_to_skills_command(monkeypatch):
     main()
     monkeypatch.setattr(sys, "argv", ["hermes", "skills", "focus", "--dry-run", "--top", "7"])
     main()
+    monkeypatch.setattr(sys, "argv", ["hermes", "skills", "next", "--dry-run", "--json"])
+    main()
 
-    assert captured == ["quality", "focus"]
+    assert captured == ["quality", "focus", "next"]

@@ -7137,6 +7137,13 @@ Examples:
     skills_focus.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     skills_focus.add_argument("--top", type=int, default=20, help="Number of focused skills to show")
 
+    skills_next = skills_subparsers.add_parser(
+        "next",
+        help="Show the single next useful skill optimization without modifying files",
+    )
+    skills_next.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
+    skills_next.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
     skills_uninstall = skills_subparsers.add_parser(
         "uninstall", help="Remove a hub-installed skill"
     )

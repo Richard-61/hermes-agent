@@ -763,6 +763,53 @@ def do_focus(
 
 
 
+def do_next(
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    json_output: bool = False,
+) -> None:
+    """Show the single next useful skill optimization without mutating files."""
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_next_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_next_plan(report)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]下一步 Skill 优化建议[/]")
+    c.print(
+        f"[dim]只读 dry-run：候选 {plan.summary.get('candidates', 0)} 个，"
+        f"本次只展示 1 个；不会修改任何 skill 文件。[/]"
+    )
+    if plan.next is None:
+        c.print("[green]当前没有需要立即处理的 skill。[/]")
+    else:
+        table = Table(title="最值得先修的一个")
+        table.add_column("Skill", style="bold cyan")
+        table.add_column("领域", style="green")
+        table.add_column("建议", style="yellow")
+        table.add_column("建议补齐", max_width=50)
+        table.add_column("命令", max_width=50)
+        table.add_row(
+            plan.next.skill,
+            plan.next.domain,
+            plan.next.recommendation,
+            ", ".join(plan.next.suggested_sections),
+            plan.next.command,
+        )
+        c.print(table)
+        c.print(f"[dim]{plan.next.reason}[/]")
+    c.print("[dim]只读 dry-run：真正 apply 前必须备份并确认。No files were modified.[/]\n")
+
+
+
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
     """Check hub-installed skills for upstream updates."""
     from tools.skills_hub import check_for_skill_updates
@@ -1244,6 +1291,8 @@ def skills_command(args) -> None:
         do_quality()
     elif action == "focus":
         do_focus(top=getattr(args, "top", 20), json_output=getattr(args, "json", False))
+    elif action == "next":
+        do_next(json_output=getattr(args, "json", False))
     elif action == "uninstall":
         do_uninstall(args.name)
     elif action == "reset":

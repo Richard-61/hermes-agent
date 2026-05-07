@@ -102,6 +102,28 @@ class SkillFocusPlan:
 
 
 @dataclass(frozen=True)
+class SkillNextAction:
+    skill: str
+    path: str
+    domain: str
+    recommendation: str
+    reason: str
+    suggested_sections: list[str] = field(default_factory=list)
+    command: str = ""
+    score: int = 0
+
+
+@dataclass(frozen=True)
+class SkillNextPlan:
+    next: SkillNextAction | None
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读 dry-run：不会修改任何 skill 文件；真正 apply 前必须备份并确认"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class SkillQualityReport:
     skills: list[SkillQualityItem]
 
@@ -310,3 +332,49 @@ def build_skill_focus_plan(report: SkillQualityReport, top_n: int = 20) -> Skill
         "deprioritized": sum(1 for item in items if item.recommendation == "暂不投入"),
     }
     return SkillFocusPlan(items=ranked, summary=summary)
+
+
+def build_skill_next_plan(report: SkillQualityReport) -> SkillNextPlan:
+    """Pick the single most useful next skill repair action for this user."""
+    focus = build_skill_focus_plan(report, top_n=max(1, len(report.skills)))
+    by_name = {item.name: item for item in report.skills}
+    candidates = [item for item in focus.items if item.recommendation == "优先修"]
+    if not candidates:
+        candidates = [item for item in focus.items if item.recommendation != "暂不投入"]
+    chosen = candidates[0] if candidates else None
+    if chosen is None:
+        return SkillNextPlan(
+            next=None,
+            summary={"dry_run": 1, "files_modified": 0, "candidates": 0, "shown": 0},
+        )
+
+    quality = by_name.get(chosen.skill)
+    sections = [_SECTION_CN.get(section, section) for section in (quality.missing_sections if quality else [])]
+    if quality and quality.missing_metadata:
+        sections.append("补齐 metadata：" + ", ".join(quality.missing_metadata))
+    if quality and quality.warnings:
+        sections.append("清理异常文件/目录")
+    if not sections:
+        sections = ["人工复核触发条件", "补充中文验证方式"]
+    reason = (
+        f"这是当前最贴近你高频工作流的可改进 skill（{chosen.domain}），"
+        f"建议先补齐中文执行契约，避免批量乱改。"
+    )
+    action = SkillNextAction(
+        skill=chosen.skill,
+        path=chosen.path,
+        domain=chosen.domain,
+        recommendation="下一步优先修" if chosen.recommendation == "优先修" else chosen.recommendation,
+        reason=reason,
+        suggested_sections=sections,
+        command="hermes skills quality && hermes skills next --dry-run",
+        score=chosen.score,
+    )
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "candidates": len(focus.items),
+        "shown": 1,
+        "deprioritized": focus.summary.get("deprioritized", 0),
+    }
+    return SkillNextPlan(next=action, summary=summary)
