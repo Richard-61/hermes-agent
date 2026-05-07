@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Any
@@ -60,6 +61,27 @@ class RestorePlanReport:
     items: list[RestorePlanItem]
     summary: dict[str, int] = field(default_factory=dict)
     safety_note: str = "只读回滚预案 dry-run：只输出 diff/stat 元数据；不会恢复、覆盖或删除任何文件"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
+class PrunePlanItem:
+    name: str
+    category: str
+    action: str
+    files: int
+    bytes: int
+    age_days: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class PrunePlanReport:
+    items: list[PrunePlanItem]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读备份清理建议 dry-run：只建议候选；不会删除、移动或压缩任何备份"
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
@@ -423,6 +445,55 @@ def collect_restore_plan(
     return RestorePlanReport(items=items, summary=summary, safety_note=note)
 
 
+def collect_prune_plan(
+    backup_root: Path | None = None,
+    keep_recent: int = 8,
+    min_age_days: int = 14,
+) -> PrunePlanReport:
+    """Suggest old backup sets for possible pruning without deleting anything."""
+    root = Path(backup_root).expanduser() if backup_root is not None else Path.home() / ".hermes-backups"
+    keep_recent = max(0, int(keep_recent))
+    min_age_days = max(0, int(min_age_days))
+    dirs = [child for child in root.iterdir() if child.is_dir()] if root.exists() else []
+    dirs.sort(key=lambda p: (-p.stat().st_mtime, p.name))
+    now = time.time()
+    items: list[PrunePlanItem] = []
+    for idx, child in enumerate(dirs):
+        files, size = _directory_size_and_files(child)
+        age_days = max(0, int((now - child.stat().st_mtime) // 86400))
+        category = _backup_category(child.name)
+        if idx < keep_recent:
+            action = "keep"
+            reason = f"保留最近 {keep_recent} 个备份集"
+        elif age_days < min_age_days:
+            action = "keep"
+            reason = f"未超过最小保留天数 {min_age_days} 天"
+        else:
+            action = "prune_candidate"
+            reason = "候选：较旧且超过保留阈值；删除前必须手工确认并确认不再需要回滚"
+        items.append(PrunePlanItem(
+            name=_redact(child.name),
+            category=category,
+            action=action,
+            files=files,
+            bytes=size,
+            age_days=age_days,
+            reason=reason,
+        ))
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "backup_sets": len(items),
+        "keep_sets": sum(1 for item in items if item.action == "keep"),
+        "candidate_sets": sum(1 for item in items if item.action == "prune_candidate"),
+        "total_files": sum(item.files for item in items),
+        "total_bytes": sum(item.bytes for item in items),
+        "candidate_bytes": sum(item.bytes for item in items if item.action == "prune_candidate"),
+    }
+    note = "只读备份清理建议 dry-run：只给 prune_candidate 建议；不会删除、移动或压缩任何备份；真正删除前必须二次确认"
+    return PrunePlanReport(items=items, summary=summary, safety_note=note)
+
+
 def collect_optimize_local(
     health_fn: Callable[[], Any] | None = None,
     memory_audit_fn: Callable[[], Any] | None = None,
@@ -518,6 +589,35 @@ def collect_optimize_ledger(
     }
     return OptimizeLedgerReport(entries=entries, summary=summary)
 
+
+def show_prune_plan(
+    args: Any,
+    console: Console | None = None,
+    report: PrunePlanReport | None = None,
+) -> PrunePlanReport:
+    keep_recent = int(getattr(args, "keep_recent", 8) or 8)
+    min_age_days = int(getattr(args, "min_age_days", 14) or 14)
+    report = report or collect_prune_plan(keep_recent=keep_recent, min_age_days=min_age_days)
+    if getattr(args, "json", False):
+        print(report.to_json())
+        return report
+
+    c = console or Console()
+    table = Table(title="Hermes 备份清理建议（只读 dry-run）")
+    table.add_column("备份集", style="bold cyan")
+    table.add_column("类型")
+    table.add_column("建议")
+    table.add_column("年龄/天")
+    table.add_column("大小")
+    table.add_column("原因")
+    for item in report.items:
+        table.add_row(item.name, item.category, item.action, str(item.age_days), str(item.bytes), item.reason)
+    if not report.items:
+        table.add_row("无", "-", "keep", "0", "0", "未发现备份集")
+    c.print(table)
+    c.print(report.safety_note)
+    c.print("不会删除任何备份；如需真正清理，必须先确认 restore-plan/ledger 后再显式删除。")
+    return report
 
 def show_restore_plan(
     args: Any,

@@ -4058,7 +4058,7 @@ def cmd_health(args):
 
 def cmd_optimize(args):
     """Show conservative local Hermes optimization summaries."""
-    from hermes_cli.optimize import show_backup_inventory, show_optimize_ledger, show_optimize_local, show_restore_plan
+    from hermes_cli.optimize import show_backup_inventory, show_optimize_ledger, show_optimize_local, show_prune_plan, show_restore_plan
 
     if getattr(args, "optimize_action", None) == "local":
         show_optimize_local(args)
@@ -4072,7 +4072,10 @@ def cmd_optimize(args):
     if getattr(args, "optimize_action", None) == "restore-plan":
         show_restore_plan(args)
         return
-    raise SystemExit("Usage: hermes optimize local|backups|ledger|restore-plan --dry-run [--json]")
+    if getattr(args, "optimize_action", None) == "prune-plan":
+        show_prune_plan(args)
+        return
+    raise SystemExit("Usage: hermes optimize local|backups|ledger|restore-plan|prune-plan --dry-run [--json]")
 
 
 def cmd_cron(args):
@@ -6773,6 +6776,22 @@ For more help on a command:
     )
     optimize_restore_plan.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     optimize_restore_plan.set_defaults(func=cmd_optimize)
+
+    optimize_prune_plan = optimize_subparsers.add_parser(
+        "prune-plan",
+        help="Show read-only backup pruning suggestions",
+        description="Suggest old ~/.hermes-backups sets that may be pruned without deleting anything.",
+    )
+    optimize_prune_plan.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Required safety mode; no backups are deleted",
+    )
+    optimize_prune_plan.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    optimize_prune_plan.add_argument("--keep-recent", type=int, default=8, help="Always keep this many most recent backup sets")
+    optimize_prune_plan.add_argument("--min-age-days", type=int, default=14, help="Only suggest pruning backups at least this old")
+    optimize_prune_plan.set_defaults(func=cmd_optimize)
 
     optimize_parser.set_defaults(func=cmd_optimize)
 

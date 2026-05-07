@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from types import SimpleNamespace
 
 from rich.console import Console
@@ -8,10 +9,12 @@ from hermes_cli.optimize import (
     collect_backup_inventory,
     collect_optimize_ledger,
     collect_optimize_local,
+    collect_prune_plan,
     collect_restore_plan,
     show_backup_inventory,
     show_optimize_ledger,
     show_optimize_local,
+    show_prune_plan,
     show_restore_plan,
 )
 
@@ -340,4 +343,83 @@ def test_cli_optimize_restore_plan_routes_to_restore_plan(monkeypatch):
         "optimize_action": "restore-plan",
         "dry_run": True,
         "backup": "memory-profile-compact-20260507-164042",
+    }
+
+
+def test_collect_prune_plan_keeps_recent_and_suggests_old_backups_without_deleting(tmp_path):
+    backup_root = tmp_path / "backups"
+    backup_root.mkdir()
+    now = time.time()
+    names = [
+        "memory-profile-compact-20260507-164042",
+        "skills-final-polish-20260507-165350",
+        "skills-bulk-slim-20260507-160952",
+        "old-other-token=sk-sho...prune",
+    ]
+    for idx, name in enumerate(names):
+        path = backup_root / name
+        path.mkdir()
+        (path / "payload.txt").write_text("private backup body", encoding="utf-8")
+        ts = now - idx * 86400
+        path.touch()
+        import os
+        os.utime(path, (ts, ts))
+
+    plan = collect_prune_plan(backup_root=backup_root, keep_recent=2, min_age_days=0)
+
+    assert plan.summary["dry_run"] == 1
+    assert plan.summary["files_modified"] == 0
+    assert plan.summary["backup_sets"] == 4
+    assert plan.summary["keep_sets"] == 2
+    assert plan.summary["candidate_sets"] == 2
+    assert [item.action for item in plan.items] == ["keep", "keep", "prune_candidate", "prune_candidate"]
+    encoded = plan.to_json()
+    assert "private backup body" not in encoded
+    assert "sk-sho...prune" not in encoded
+    assert "不会删除" in encoded
+
+
+def test_show_prune_plan_json_and_table_are_read_only(tmp_path, capsys):
+    backup_root = tmp_path / "backups"
+    one = backup_root / "skills-final-polish-20260507-165350"
+    one.mkdir(parents=True)
+    (one / "SKILL.md.before").write_text("safe placeholder", encoding="utf-8")
+    plan = collect_prune_plan(backup_root=backup_root, keep_recent=1)
+
+    show_prune_plan(SimpleNamespace(json=True, keep_recent=1, min_age_days=0), report=plan)
+    data = json.loads(capsys.readouterr().out)
+    assert data["summary"]["dry_run"] == 1
+    assert data["summary"]["files_modified"] == 0
+
+    console = Console(record=True, width=120, color_system=None)
+    show_prune_plan(SimpleNamespace(json=False, keep_recent=1, min_age_days=0), console=console, report=plan)
+    output = console.export_text()
+    assert "Hermes 备份清理建议" in output
+    assert "只读 dry-run" in output
+    assert "不会删除" in output
+
+
+def test_cli_optimize_prune_plan_routes_to_prune_plan(monkeypatch):
+    from hermes_cli.main import main
+
+    captured = {}
+
+    def fake_show(args):
+        captured["json"] = args.json
+        captured["optimize_action"] = args.optimize_action
+        captured["dry_run"] = args.dry_run
+        captured["keep_recent"] = args.keep_recent
+        captured["min_age_days"] = args.min_age_days
+
+    monkeypatch.setattr("hermes_cli.optimize.show_prune_plan", fake_show)
+    monkeypatch.setattr(sys, "argv", ["hermes", "optimize", "prune-plan", "--dry-run", "--json", "--keep-recent", "3", "--min-age-days", "7"])
+
+    main()
+
+    assert captured == {
+        "json": True,
+        "optimize_action": "prune-plan",
+        "dry_run": True,
+        "keep_recent": 3,
+        "min_age_days": 7,
     }
