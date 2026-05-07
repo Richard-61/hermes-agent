@@ -850,6 +850,48 @@ def do_repair_one(
     c.print("[dim]只读 dry-run：真正 apply 前必须备份、看 diff 并确认。No files were modified.[/]\n")
 
 
+def do_slim(
+    skill_dirs: Optional[list[Path]] = None,
+    console: Optional[Console] = None,
+    top: int = 20,
+    min_bytes: int = 12000,
+    json_output: bool = False,
+    dry_run: bool = True,
+) -> None:
+    """Show large-skill slimming candidates without reading or mutating skill bodies."""
+    if not dry_run:
+        raise NotImplementedError("skills slim 目前仅支持只读 dry-run，不支持自动修改文件")
+    from hermes_constants import get_hermes_home
+    from agent.skill_utils import get_external_skills_dirs
+    from hermes_cli.skills_quality import build_skill_slim_plan, scan_skill_quality
+
+    c = console or _console
+    dirs = skill_dirs or [get_hermes_home() / "skills", *get_external_skills_dirs()]
+    report = scan_skill_quality(dirs)
+    plan = build_skill_slim_plan(report, top_n=top, min_bytes=min_bytes)
+
+    if json_output:
+        import sys
+        sys.stdout.write(plan.to_json() + "\n")
+        return
+
+    c.print("\n[bold]Skill 瘦身计划[/]")
+    c.print(
+        f"[dim]只读 dry-run：候选 {plan.summary['candidates']} 个，展示 {plan.summary['shown']} 个，"
+        f"阈值 {plan.summary['min_bytes']} bytes；不会读取/输出正文，不会修改文件。[/]"
+    )
+    table = Table(title="建议拆到 references/ 的大 skill")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("领域", style="green")
+    table.add_column("大小")
+    table.add_column("建议", style="yellow")
+    table.add_column("瘦身方式", max_width=70)
+    for item in plan.items:
+        table.add_row(item.skill, item.domain, str(item.bytes), item.recommendation, item.suggestion)
+    c.print(table)
+    c.print("[dim]只读 dry-run：只显示文件大小和拆分建议，不输出正文。No files were modified.[/]\n")
+
+
 
 
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
@@ -1337,6 +1379,13 @@ def skills_command(args) -> None:
         do_next(json_output=getattr(args, "json", False))
     elif action == "repair-one":
         do_repair_one(skill=getattr(args, "skill", None), json_output=getattr(args, "json", False))
+    elif action == "slim":
+        do_slim(
+            top=getattr(args, "top", 20),
+            min_bytes=getattr(args, "min_bytes", 12000),
+            json_output=getattr(args, "json", False),
+            dry_run=getattr(args, "dry_run", True),
+        )
     elif action == "uninstall":
         do_uninstall(args.name)
     elif action == "reset":

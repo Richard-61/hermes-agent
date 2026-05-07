@@ -7152,6 +7152,15 @@ Examples:
     skills_repair_one.add_argument("--dry-run", action="store_true", help="Read-only preview only (default)")
     skills_repair_one.add_argument("--json", action="store_true", help="Output machine-readable JSON")
 
+    skills_slim = skills_subparsers.add_parser(
+        "slim",
+        help="Find large skills to split into references without modifying files",
+    )
+    skills_slim.add_argument("--dry-run", action="store_true", default=True, help="Read-only preview only (default)")
+    skills_slim.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    skills_slim.add_argument("--top", type=int, default=20, help="Number of large skills to show")
+    skills_slim.add_argument("--min-bytes", type=int, default=12000, help="Minimum SKILL.md size to report")
+
     skills_uninstall = skills_subparsers.add_parser(
         "uninstall", help="Remove a hub-installed skill"
     )

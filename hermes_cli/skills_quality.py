@@ -139,6 +139,27 @@ class SkillRepairOnePlan:
 
 
 @dataclass(frozen=True)
+class SkillSlimItem:
+    skill: str
+    path: str
+    bytes: int
+    domain: str
+    recommendation: str
+    suggestion: str
+    score: int = 0
+
+
+@dataclass(frozen=True)
+class SkillSlimPlan:
+    items: list[SkillSlimItem]
+    summary: dict[str, int] = field(default_factory=dict)
+    safety_note: str = "只读 dry-run：只报告大 skill 瘦身建议，不读取/输出正文，不修改任何 skill 文件"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
 class SkillQualityReport:
     skills: list[SkillQualityItem]
 
@@ -481,3 +502,44 @@ def build_skill_repair_one_plan(report: SkillQualityReport, skill_name: str | No
         patch_preview=patch_preview,
         summary={"dry_run": 1, "files_modified": 0, "found": 1, "shown": 1},
     )
+
+
+def _skill_size(path: str) -> int:
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+def build_skill_slim_plan(report: SkillQualityReport, top_n: int = 20, min_bytes: int = 12000) -> SkillSlimPlan:
+    """Find large local skills that should be split into references without reading body content."""
+    candidates: list[SkillSlimItem] = []
+    for item in report.skills:
+        size = _skill_size(item.path)
+        if size < min_bytes:
+            continue
+        domain, focus_score = _focus_domain_and_score(item)
+        score = focus_score + min(size // 2000, 30)
+        recommendation = "优先瘦身" if focus_score >= 34 else "低频瘦身候选"
+        suggestion = (
+            "把长背景、案例、日志、命令清单移到 references/；"
+            "SKILL.md 只保留触发条件、执行步骤、验证方式、避坑提醒。"
+        )
+        candidates.append(SkillSlimItem(
+            skill=item.name,
+            path=item.path,
+            bytes=size,
+            domain=domain,
+            recommendation=recommendation,
+            suggestion=suggestion,
+            score=score,
+        ))
+    ranked = sorted(candidates, key=lambda x: x.score, reverse=True)[:top_n]
+    summary = {
+        "dry_run": 1,
+        "files_modified": 0,
+        "candidates": len(candidates),
+        "shown": len(ranked),
+        "min_bytes": min_bytes,
+    }
+    return SkillSlimPlan(items=ranked, summary=summary)

@@ -9,6 +9,7 @@ from hermes_cli.skills_quality import (
     build_skill_focus_plan,
     build_skill_next_plan,
     build_skill_repair_one_plan,
+    build_skill_slim_plan,
     scan_skill_quality,
     summarize_quality,
 )
@@ -395,7 +396,88 @@ description: Hermes Feishu setup
     assert "hermes-feishu-setup" in json_output
 
 
-def test_cli_skills_quality_focus_next_and_repair_one_route_to_skills_command(monkeypatch):
+def test_build_skill_slim_plan_prioritizes_large_high_value_skills_without_content_leak(tmp_path):
+    skills_dir = tmp_path / "skills"
+    large_body = "\n".join(f"Long operational note {i}" for i in range(900))
+    _write_skill(
+        skills_dir,
+        "hermes-core-md-audit-rewrite",
+        f"""---
+name: hermes-core-md-audit-rewrite
+description: Hermes core audit rewrite
+---
+# Hermes Core Audit Rewrite
+{large_body}
+""",
+    )
+    _write_skill(
+        skills_dir,
+        "tiny-ok",
+        """---
+name: tiny-ok
+description: Tiny OK
+---
+# Tiny OK
+## When to Use
+Use this.
+## Steps
+1. Do it.
+## Verification
+Verify it.
+## Pitfalls
+Do not leak secrets.
+""",
+    )
+
+    report = scan_skill_quality([skills_dir])
+    plan = build_skill_slim_plan(report, top_n=5, min_bytes=1000)
+
+    assert plan.summary["dry_run"] == 1
+    assert plan.summary["files_modified"] == 0
+    assert plan.summary["candidates"] == 1
+    assert plan.items[0].skill == "hermes-core-md-audit-rewrite"
+    assert plan.items[0].recommendation == "优先瘦身"
+    assert plan.items[0].bytes > 1000
+    assert "references/" in plan.items[0].suggestion
+    assert "Long operational note" not in plan.to_json()
+    assert "只读" in plan.safety_note
+
+
+def test_do_slim_prints_chinese_slim_plan_and_json(tmp_path, capsys):
+    from hermes_cli.skills_hub import do_slim
+
+    skills_dir = tmp_path / "skills"
+    large_body = "\n".join(f"repeatable details {i}" for i in range(800))
+    _write_skill(
+        skills_dir,
+        "claude-code",
+        f"""---
+name: claude-code
+description: Claude Code
+---
+# Claude Code
+{large_body}
+""",
+    )
+    console = Console(record=True, width=120, color_system=None)
+
+    do_slim(skill_dirs=[skills_dir], console=console, top=5, min_bytes=1000)
+    output = console.export_text()
+    assert "Skill 瘦身计划" in output
+    assert "claude-code" in output
+    assert "优先瘦身" in output
+    assert "references/" in output
+    assert "No files were modified" in output
+    assert "repeatable details" not in output
+
+    do_slim(skill_dirs=[skills_dir], console=console, top=5, min_bytes=1000, json_output=True)
+    json_output = capsys.readouterr().out
+    assert '"files_modified": 0' in json_output
+    assert "claude-code" in json_output
+    assert "repeatable details" not in json_output
+
+
+def test_cli_skills_quality_focus_next_repair_one_and_slim_route_to_skills_command(monkeypatch):
     from hermes_cli.main import main
 
     captured = []
@@ -412,5 +494,13 @@ def test_cli_skills_quality_focus_next_and_repair_one_route_to_skills_command(mo
     main()
     monkeypatch.setattr(sys, "argv", ["hermes", "skills", "repair-one", "claude-code", "--dry-run", "--json"])
     main()
+    monkeypatch.setattr(sys, "argv", ["hermes", "skills", "slim", "--dry-run", "--json", "--top", "3"])
+    main()
 
-    assert captured == [("quality", None), ("focus", None), ("next", None), ("repair-one", "claude-code")]
+    assert captured == [
+        ("quality", None),
+        ("focus", None),
+        ("next", None),
+        ("repair-one", "claude-code"),
+        ("slim", None),
+    ]
