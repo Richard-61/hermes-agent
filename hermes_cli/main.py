@@ -12177,7 +12177,12 @@ def main():
     cron_remove.add_argument("job_id", help="Job ID to remove")
 
     # cron status
-    cron_subparsers.add_parser("status", help="Check if cron scheduler is running")
+    cron_status = cron_subparsers.add_parser(
+        "status", help="Check if cron scheduler is running"
+    )
+    cron_status.add_argument(
+        "--json", "-j", dest="json_output", action="store_true", help="Output JSON"
+    )
 
     # cron tick (mostly for debugging)
     cron_tick = cron_subparsers.add_parser("tick", help="Run due jobs once and exit")
@@ -13581,6 +13586,18 @@ Examples:
             sessions_parser.print_help()
 
         db.close()
+
+    ls_parser = subparsers.add_parser("ls", help="List recent sessions")
+    ls_parser.add_argument(
+        "--source", help="Filter by source (cli, telegram, discord, etc.)"
+    )
+    ls_parser.add_argument(
+        "--limit", type=int, default=20, help="Max sessions to show"
+    )
+    ls_parser.set_defaults(
+        func=cmd_sessions,
+        sessions_action="list",
+    )
 
     sessions_parser.set_defaults(func=cmd_sessions)
 

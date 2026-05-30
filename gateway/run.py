@@ -4403,6 +4403,10 @@ class GatewayRunner:
             )
         asyncio.create_task(self._platform_reconnect_watcher())
 
+        # Start background MCP config watcher. It is dormant when no
+        # mcp_servers block exists and all failures stay inside the task.
+        asyncio.create_task(self._mcp_config_watcher())
+
         # Start background handoff watcher — picks up CLI sessions marked
         # handoff_state='pending' in state.db and re-binds them to the
         # destination platform's home channel, then forges a synthetic user
@@ -4412,6 +4416,67 @@ class GatewayRunner:
         logger.info("Press Ctrl+C to stop")
         
         return True
+
+    async def _mcp_config_watcher(self) -> None:
+        """Reload MCP tools when config.yaml's mcp_servers block changes."""
+        last_mtime: Optional[float] = None
+        last_mcp_servers: Optional[str] = None
+        initialized = False
+
+        while True:
+            try:
+                config_path = get_hermes_home() / "config.yaml"
+                try:
+                    mtime = config_path.stat().st_mtime
+                except FileNotFoundError:
+                    last_mtime = None
+                    last_mcp_servers = None
+                    initialized = True
+                    await asyncio.sleep(30)
+                    continue
+
+                if last_mtime is not None and mtime == last_mtime:
+                    await asyncio.sleep(30)
+                    continue
+
+                last_mtime = mtime
+
+                import yaml
+
+                with open(config_path, "r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+                mcp_servers = (
+                    config.get("mcp_servers") if isinstance(config, dict) else None
+                )
+                if not isinstance(mcp_servers, dict) or not mcp_servers:
+                    last_mcp_servers = None
+                    initialized = True
+                    await asyncio.sleep(30)
+                    continue
+
+                current_mcp_servers = json.dumps(
+                    mcp_servers,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
+                )
+                if not initialized:
+                    last_mcp_servers = current_mcp_servers
+                    initialized = True
+                    await asyncio.sleep(30)
+                    continue
+
+                if current_mcp_servers != last_mcp_servers:
+                    last_mcp_servers = current_mcp_servers
+                    logger.info("MCP config changed; reloading MCP servers")
+                    result = await self._execute_mcp_reload()
+                    logger.info("MCP watcher reload result: %s", result.replace("\n", " | "))
+
+                await asyncio.sleep(30)
+            except Exception as e:
+                logger.debug("mcp watcher: %s", e)
+                await asyncio.sleep(30)
+                continue
 
     async def _handoff_watcher(self, interval: float = 2.0) -> None:
         """Background task that processes pending CLI→gateway session handoffs.
@@ -13391,7 +13456,7 @@ class GatewayRunner:
             handler=_on_confirm,
         )
 
-    async def _execute_mcp_reload(self, event: MessageEvent) -> str:
+    async def _execute_mcp_reload(self, event: Optional[MessageEvent] = None) -> str:
         """Actually disconnect, reconnect, and notify MCP tool changes.
 
         Split out from ``_handle_reload_mcp_command`` so the confirmation
@@ -13483,13 +13548,14 @@ class GatewayRunner:
                 "role": "user",
                 "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
             }
-            try:
-                session_entry = self.session_store.get_or_create_session(event.source)
-                self.session_store.append_to_transcript(
-                    session_entry.session_id, reload_msg
-                )
-            except Exception:
-                pass  # Best-effort; don't fail the reload over a transcript write
+            if event is not None:
+                try:
+                    session_entry = self.session_store.get_or_create_session(event.source)
+                    self.session_store.append_to_transcript(
+                        session_entry.session_id, reload_msg
+                    )
+                except Exception:
+                    pass  # Best-effort; don't fail the reload over a transcript write
 
             return "\n".join(lines)
 

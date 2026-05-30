@@ -132,14 +132,57 @@ def cron_tick():
     tick(verbose=True)
 
 
-def cron_status():
-    """Show cron execution status."""
+def _cron_status_summary():
+    """Collect cron status for text and JSON output."""
     from cron.jobs import list_jobs
     from hermes_cli.gateway import find_gateway_pids
 
+    pids = find_gateway_pids()
+    all_jobs = list_jobs(include_disabled=True)
+    active_jobs = list_jobs(include_disabled=False)
+    next_runs = sorted(j.get("next_run_at") for j in active_jobs if j.get("next_run_at"))
+    errors = []
+    for job in active_jobs:
+        last_status = job.get("last_status")
+        last_error = job.get("last_error")
+        delivery_error = job.get("last_delivery_error")
+        if last_status == "error" or last_error or delivery_error:
+            errors.append({
+                "id": job.get("id"),
+                "name": job.get("name"),
+                "last_run_at": job.get("last_run_at"),
+                "last_status": last_status,
+                "last_error": last_error,
+                "last_delivery_error": delivery_error,
+                "next_run_at": job.get("next_run_at"),
+            })
+
+    return {
+        "gateway": {
+            "running": bool(pids),
+            "pids": pids,
+        },
+        "scheduled_count": len(active_jobs),
+        "running_count": len(pids),
+        "jobs": active_jobs,
+        "jobs_total": len(all_jobs),
+        "next_run_at": next_runs[0] if next_runs else None,
+        "last_errors": len(errors),
+        "errors": errors,
+    }
+
+
+def cron_status(json_output: bool = False):
+    """Show cron execution status."""
+    summary = _cron_status_summary()
+
+    if json_output:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+
     print()
 
-    pids = find_gateway_pids()
+    pids = summary["gateway"]["pids"]
     if pids:
         print(color("✓ Gateway is running — cron jobs will fire automatically", Colors.GREEN))
         print(f"  PID: {', '.join(map(str, pids))}")
@@ -153,12 +196,11 @@ def cron_status():
 
     print()
 
-    jobs = list_jobs(include_disabled=False)
+    jobs = summary["jobs"]
     if jobs:
-        next_runs = [j.get("next_run_at") for j in jobs if j.get("next_run_at")]
         print(f"  {len(jobs)} active job(s)")
-        if next_runs:
-            print(f"  Next run: {min(next_runs)}")
+        if summary["next_run_at"]:
+            print(f"  Next run: {summary['next_run_at']}")
     else:
         print("  No active jobs")
 
@@ -292,7 +334,7 @@ def cron_command(args):
         return 0
 
     if subcmd == "status":
-        cron_status()
+        cron_status(json_output=getattr(args, 'json_output', False))
         return 0
 
     if subcmd == "tick":

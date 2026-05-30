@@ -121,7 +121,7 @@ _JSON_FIELD_RE = re.compile(
 
 # Authorization headers
 _AUTH_HEADER_RE = re.compile(
-    r"(Authorization:\s*Bearer\s+)(\S+)",
+    r"((?:Authorization|Proxy-Authorization):\s*(?:Bearer|Basic|Token)\s+)(\S+)",
     re.IGNORECASE,
 )
 
