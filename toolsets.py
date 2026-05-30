@@ -35,6 +35,7 @@ _HERMES_CORE_TOOLS = [
     "terminal", "process",
     # File manipulation
     "read_file", "write_file", "patch", "search_files",
+    "context_artifact_search", "context_artifact_read",
     # Vision + image generation
     "vision_analyze", "image_generate",
     # Skills
@@ -48,6 +49,7 @@ _HERMES_CORE_TOOLS = [
     "text_to_speech",
     # Planning & memory
     "todo", "memory",
+    "recent_memory_store", "recent_memory_list", "recent_memory_cleanup",
     # Session history search
     "session_search",
     # Clarifying questions
@@ -194,7 +196,10 @@ TOOLSETS = {
     
     "file": {
         "description": "File manipulation tools: read, write, patch (with fuzzy matching), and search (content + files)",
-        "tools": ["read_file", "write_file", "patch", "search_files"],
+        "tools": [
+            "read_file", "write_file", "patch", "search_files",
+            "context_artifact_search", "context_artifact_read",
+        ],
         "includes": []
     },
     
@@ -212,7 +217,10 @@ TOOLSETS = {
     
     "memory": {
         "description": "Persistent memory across sessions (personal notes + user profile)",
-        "tools": ["memory"],
+        "tools": [
+            "memory",
+            "recent_memory_store", "recent_memory_list", "recent_memory_cleanup",
+        ],
         "includes": []
     },
 
@@ -350,6 +358,7 @@ TOOLSETS = {
             "web_search", "web_extract",
             "terminal", "process",
             "read_file", "write_file", "patch", "search_files",
+            "context_artifact_search", "context_artifact_read",
             "vision_analyze",
             "skills_list", "skill_view", "skill_manage",
             "browser_navigate", "browser_snapshot", "browser_click",
@@ -357,6 +366,7 @@ TOOLSETS = {
             "browser_press", "browser_get_images",
             "browser_vision", "browser_console", "browser_cdp", "browser_dialog",
             "todo", "memory",
+            "recent_memory_store", "recent_memory_list", "recent_memory_cleanup",
             "session_search",
             "execute_code", "delegate_task",
         ],
@@ -372,6 +382,7 @@ TOOLSETS = {
             "terminal", "process",
             # File manipulation
             "read_file", "write_file", "patch", "search_files",
+            "context_artifact_search", "context_artifact_read",
             # Vision + image generation
             "vision_analyze", "image_generate",
             # Skills
@@ -383,6 +394,7 @@ TOOLSETS = {
             "browser_vision", "browser_console", "browser_cdp", "browser_dialog",
             # Planning & memory
             "todo", "memory",
+            "recent_memory_store", "recent_memory_list", "recent_memory_cleanup",
             # Session history search
             "session_search",
             # Code execution + delegation

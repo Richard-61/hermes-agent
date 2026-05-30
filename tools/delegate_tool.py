@@ -22,6 +22,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 import os
+import re
 import threading
 import time
 from concurrent.futures import (
@@ -39,6 +40,99 @@ _RUNTIME_PROVIDER_CUSTOM = "custom"
 from tools import file_state
 from tools.terminal_tool import set_approval_callback as _set_subagent_approval_cb
 from utils import base_url_hostname, is_truthy_value
+
+
+# Lazy-import skills matcher to avoid circular imports and startup overhead.
+_skills_matcher = None
+
+
+def _get_skills_matcher():
+    """Get or create the skills matcher singleton."""
+    global _skills_matcher
+    if _skills_matcher is None:
+        try:
+            from agent.skills_matcher import get_matcher
+
+            _skills_matcher = get_matcher()
+        except Exception as exc:
+            logger.debug("Could not load skills matcher: %s", exc)
+            _skills_matcher = False
+    return _skills_matcher if _skills_matcher is not False else None
+
+
+def _extract_file_extension(text: str) -> str:
+    """Extract a file extension from task text."""
+    patterns = [
+        r"\.([a-zA-Z0-9]{1,8})\b",
+        r"([A-Z][a-zA-Z]+file)\b",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return match.group(1).lower()
+    return ""
+
+
+def _append_skills_to_prompt(prompt: str, goal: str, file_ext: str = "") -> str:
+    """Append matching Codex skills to the child prompt, fail-safe."""
+    matcher = _get_skills_matcher()
+    if not matcher:
+        return prompt
+
+    try:
+        is_loaded = getattr(matcher, "is_loaded", None)
+        if callable(is_loaded) and not is_loaded():
+            return prompt
+
+        matches = matcher.match_skills_with_scores(goal, file_ext=file_ext, top_n=3)
+        if not matches:
+            return prompt
+
+        skills_info = []
+        for skill_name, score, _matched_keywords in matches:
+            if score < 3:
+                continue
+            skill_data = matcher.skills_data.get(skill_name, {})
+            description = skill_data.get("description", "")
+            if description:
+                skills_info.append(f"- {skill_name}: {description}")
+
+        if not skills_info:
+            return prompt
+
+        prompt += "\n\n# Relevant Skills for this Task\n"
+        prompt += "The following skills may help you complete this task. "
+        prompt += "Use them as guidance if applicable:\n\n"
+        prompt += "\n".join(skills_info)
+
+        logger.debug(
+            "Codex skill injection matched %d skills for task: %s",
+            len(skills_info),
+            ", ".join(name for name, _, _ in matches[: len(skills_info)]),
+        )
+    except Exception as exc:
+        logger.debug("Skill matching failed: %s", exc)
+
+    return prompt
+
+
+def _is_codex_delegation(
+    provider: Optional[str],
+    api_mode: Optional[str],
+    acp_command: Optional[str],
+    base_url: Optional[str],
+) -> bool:
+    """Return whether this child is routed through a Codex backend."""
+    provider_norm = (provider or "").lower()
+    api_mode_norm = (api_mode or "").lower()
+    command_norm = os.path.basename(str(acp_command or "")).lower()
+    base_url_norm = (base_url or "").lower()
+    return (
+        command_norm == "codex"
+        or provider_norm in {"codex", "openai-codex"}
+        or api_mode_norm == "codex_responses"
+        or "/backend-api/codex" in base_url_norm
+    )
 
 
 # Tools that children must never have access to
@@ -1056,6 +1150,17 @@ def _build_child_agent(
         # so run_agent.py initializes the CopilotACPClient.
         effective_provider = "copilot-acp"
         effective_api_mode = "chat_completions"
+
+    if _is_codex_delegation(
+        effective_provider,
+        effective_api_mode,
+        effective_acp_command,
+        effective_base_url,
+    ):
+        ext_hint = _extract_file_extension(goal)
+        if not ext_hint and context:
+            ext_hint = _extract_file_extension(context)
+        child_prompt = _append_skills_to_prompt(child_prompt, goal, file_ext=ext_hint)
 
     # Resolve reasoning config: delegation override > parent inherit
     parent_reasoning = getattr(parent_agent, "reasoning_config", None)
